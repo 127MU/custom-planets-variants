@@ -239,7 +239,7 @@ void main() {
       await tester.tap(find.text('确认选择（2）'));
       await tester.pumpAndSettle();
       expect(find.text('LAS-22 切变、AR-23 解放者'), findsOneWidget);
-      await tester.tap(find.text('解锁所有武器（本地预览）'));
+      await tester.tap(find.text('解锁所有武器'));
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('保存方案'));
       await tester.tap(find.text('保存方案'));
@@ -615,4 +615,5 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
+
 }
