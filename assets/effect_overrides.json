@@ -1,0 +1,155 @@
+{
+ "1117": {
+  "englishName": "Panzer Division",
+  "experimental": true,
+  "groupKey": "enemies",
+  "groupLabel": "敌情与变种",
+  "name": "装甲师",
+  "note": "机器人装甲部队编制；按此词条生成装甲单位。",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "1118": {
+  "englishName": "Assault Division",
+  "experimental": true,
+  "groupKey": "enemies",
+  "groupLabel": "敌情与变种",
+  "name": "突击师",
+  "note": "机器人突击部队编制；按此词条生成突击单位。",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "1119": {
+  "englishName": "Phalanx Division",
+  "experimental": true,
+  "groupKey": "enemies",
+  "groupLabel": "敌情与变种",
+  "name": "方阵师",
+  "note": "机器人方阵部队编制；按此词条生成密集队形单位。",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "1120": {
+  "englishName": "Acid Brood",
+  "experimental": true,
+  "groupKey": "enemies",
+  "groupLabel": "敌情与变种",
+  "name": "酸液虫群",
+  "note": "终结族酸液变种虫群。",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "1121": {
+  "englishName": "Predator Brood",
+  "experimental": true,
+  "groupKey": "enemies",
+  "groupLabel": "敌情与变种",
+  "name": "掠食者虫群",
+  "note": "终结族掠食者变种虫群。",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "1122": {
+  "englishName": "Armored Brood",
+  "experimental": true,
+  "groupKey": "enemies",
+  "groupLabel": "敌情与变种",
+  "name": "装甲虫群",
+  "note": "终结族装甲变种虫群。",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "1124": {
+  "englishName": "Flight Delay (+100 s extraction)",
+  "experimental": true,
+  "groupKey": "tactical",
+  "groupLabel": "空间站与战术行动",
+  "name": "飞行延误(+100秒 撤离时间)",
+  "note": "",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "1125": {
+  "englishName": "Superiority Air Cover (-200 s extraction)",
+  "experimental": true,
+  "groupKey": "tactical",
+  "groupLabel": "空间站与战术行动",
+  "name": "超级制空权(-200秒 撤离时间)",
+  "note": "实际已失效",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "1183": {
+  "englishName": "Flight Delay (+30 s extraction)",
+  "experimental": true,
+  "groupKey": "tactical",
+  "groupLabel": "空间站与战术行动",
+  "name": "飞行延误(+30秒 撤离时间)",
+  "note": "",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "1184": {
+  "englishName": "MD-14 Incendiary Mines",
+  "experimental": true,
+  "groupKey": "stratagems",
+  "groupLabel": "临时配发战备",
+  "name": "MD-14 燃烧地雷",
+  "note": "",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "1185": {
+  "englishName": "MD-6 Anti-Personnel Minefield",
+  "experimental": true,
+  "groupKey": "stratagems",
+  "groupLabel": "临时配发战备",
+  "name": "MD-6 反步兵雷区",
+  "note": "",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "122": {
+  "englishName": "Machine Gun Stimulant",
+  "experimental": true,
+  "groupKey": "unknown",
+  "groupLabel": "未解效果",
+  "name": "机枪激励",
+  "note": "",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "123": {
+  "englishName": "Stim Contains Transgenic Material?",
+  "experimental": true,
+  "groupKey": "unknown",
+  "groupLabel": "未解效果",
+  "name": "治疗针中有转基因成分？",
+  "note": "",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "124": {
+  "englishName": "First Aid Kit Contains Transgenic Material?",
+  "experimental": true,
+  "groupKey": "unknown",
+  "groupLabel": "未解效果",
+  "name": "急救包中有转基因成分？",
+  "note": "",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "1290": {
+  "englishName": "Orbital Railcannon Strike v2",
+  "experimental": true,
+  "groupKey": "stratagems",
+  "groupLabel": "临时配发战备",
+  "name": "轨道炮攻击 v2",
+  "note": "似乎已失效",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "1435": {
+  "englishName": "Automaton Network Squadron",
+  "experimental": true,
+  "groupKey": "enemies",
+  "groupLabel": "敌情与变种",
+  "name": "机器人网络中队",
+  "note": "于2026.12.08 01:19 添加的新变种；拥有此变种的星球上可以刷出专属的击沉机器人母舰任务",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ },
+ "1436": {
+  "englishName": "Automaton Network Squadron (Icon Entry)",
+  "experimental": true,
+  "groupKey": "enemies",
+  "groupLabel": "敌情与变种",
+  "name": "机器人网络中队（图标）",
+  "note": "",
+  "translation_source": "用户提供的资源 ID 对照表（2026-12-08）"
+ }
+}
