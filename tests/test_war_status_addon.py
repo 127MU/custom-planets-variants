@@ -51,7 +51,10 @@ class TestWarStatusAddon(unittest.TestCase):
                 owned = {"mixId": scythe_id, "amount": 1, "isDiscovered": False}
                 inventory = flow(addon.INVENTORY, {"items": [owned]})
                 hook.process_response(inventory)
-                self.assertEqual(json.loads(inventory.response.content), {"items": [owned, manual]})
+                expected = dict(manual, isDiscovered=True)
+                expected_owned = dict(owned, isDiscovered=True) if bulk else owned
+                self.assertEqual(json.loads(inventory.response.content),
+                                 {"items": [expected_owned, expected]})
             missing = flow(addon.ITEM_CATALOG, [])
             hook.process_response(missing)
             self.assertEqual(hook.item_catalog["status"], "missing_template")
@@ -111,7 +114,7 @@ class TestWarStatusAddon(unittest.TestCase):
                 hook.process_response(sample)
                 items = json.loads(sample.response.content)["items"]
                 self.assertEqual([row["mixId"] for row in items], expected)
-                self.assertEqual(items[:2], [owned, manual])
+                self.assertEqual(items[:2], [owned, dict(manual, isDiscovered=True)])
 
     def test_attachment_preview_matches_weapon_and_option_in_any_slot(self):
         def preset(weapon, index, slots):
@@ -793,6 +796,84 @@ class TestWarStatusAddon(unittest.TestCase):
             instance=addon.WarStatusAddon()
             with patch.dict(os.environ,{"CPV_WAR_PLAN":str(p)}):instance.load(None)
             self.assertFalse(json.loads((root/"health.json").read_text("utf8"))["ready"])
+
+
+    def test_bulk_unlock_adds_catalogued_permits_and_live_ids(self):
+        plan = {"enabled": True, "items": [], "customization": [], "unlockAllStratagems": True}
+        result = addon.rewrite_inventory({"items": [], "customization": []}, plan, (), {"11": [7]},
+                                         {}, (7, 8, 9))
+        self.assertEqual([row["mixId"] for row in result["items"]], [7, 8, 9])
+        self.assertTrue(all(row["isDiscovered"] for row in result["items"]))
+
+
+        stamp = 1_700_000_000_000_000
+        first = addon.sign_request(stamp, b'{"a":1}')
+        self.assertEqual(first, addon.sign_request(stamp, b'{"a":1}'))
+        self.assertNotEqual(first, addon.sign_request(stamp, b'{"a":2}'))
+        self.assertNotEqual(first, addon.sign_request(stamp + addon.BUCKET_US, b'{"a":1}'))
+        self.assertEqual(len(addon.SIGNATURE_SALT), 512)
+        headers = addon.request_headers("session-token", b'{"a":1}', stamp)
+        self.assertEqual(headers["Key_ID"], addon.KEY_ID)
+        self.assertEqual(headers["Authorization"], "session session-token")
+        self.assertEqual(headers["ct"], str(stamp))
+
+    def test_settlement_and_activity_bodies_keep_the_recovered_shape(self):
+        body = addon.settle_body("acct", "uuid")
+        self.assertEqual((body["warSeasonId"], body["missionId"]), (801, "uuid"))
+        participant = body["participants"][0]
+        self.assertEqual(participant["platformAccountId"], "acct")
+        self.assertEqual(len(body["badges"]), 2 + len(addon.SETTLE_REWARD_BADGES))
+        self.assertTrue(all(row["amount"] == 100 for row in body["badges"][2:]))
+        self.assertEqual(addon.settle_body("acct", "u", alt_badges=True)["badges"][0],
+                         {"id32": addon.SETTLE_BADGES_ALT[0][0], "amount": 0x54})
+        progress = addon.settle_body("acct", "u", weapon_mix_id=123, weapon_factor=5)
+        self.assertEqual(progress["participants"][0]["progressedPackages"],
+                         [{"id32": 123, "factor": 5}])
+        with_samples = addon.settle_body("acct", "u", samples=(1, 2, 3))
+        self.assertEqual([row["mixId"] for row in with_samples["participants"][0]["lootedItems"]],
+                         list(addon.SAMPLE_IDS))
+        coin = addon.coin_body(2)
+        self.assertEqual(coin["activityId32"], addon.ACTIVITY_IDS[2])
+        self.assertEqual(coin["participants"], [])
+
+    def test_session_is_captured_and_commands_run_once(self):
+        hook = addon.WarStatusAddon()
+        sample = flow("/api/WarSeason/801/Status", BASE)
+        sample.request.headers = {"authorization": "session abc123", "accept": "*/*"}
+        hook.request(sample)
+        self.assertEqual(hook.token, "abc123")
+        self.assertTrue(hook.special["token"])
+        with tempfile.TemporaryDirectory() as directory:
+            hook.plan_path = Path(directory) / "plan.json"
+            (Path(directory) / "special-command.json").write_text(json.dumps({
+                "id": "run-1", "action": "coin",
+                "params": {"mode": 0, "count": 2, "gap": 0}}), encoding="utf-8")
+            with patch.object(addon, "request_signed",
+                              return_value=(200, '{"rewards":[{"id32":1}]}')) as sender:
+                hook.special_tick()
+                hook.special_tick()
+            self.assertEqual(sender.call_count, 2)
+            result = json.loads((Path(directory) / "special-result.json").read_text("utf-8"))
+            self.assertEqual(result["id"], "run-1")
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["result"]["rewards"], 2)
+            self.assertEqual(result["result"]["amount"], 2 * addon.ACTIVITY_REWARD[0])
+            log = json.loads((Path(directory) / "special-log.json").read_text("utf-8"))
+            self.assertEqual([row["action"] for row in log["entries"]], ["coin"] * 3)
+            self.assertTrue(all(row["ok"] for row in log["entries"]))
+            self.assertIn("HTTP 200", log["entries"][0]["message"])
+            self.assertIn("完成 2 次", log["entries"][-1]["message"])
+
+    def test_special_actions_require_a_session_and_valid_parameters(self):
+        hook = addon.WarStatusAddon()
+        self.assertFalse(hook.special_execute("coin", {"mode": 0, "count": 1, "gap": 0})["ok"])
+        hook.token = "abc"
+        self.assertFalse(hook.special_execute("coin", {"mode": 9, "count": 1, "gap": 0})["ok"])
+        self.assertFalse(hook.special_execute("coin", {"mode": 0, "count": 0, "gap": 0})["ok"])
+        self.assertFalse(hook.special_execute("coin", {"mode": 0, "count": 1, "gap": 99})["ok"])
+        self.assertFalse(hook.special_execute("settle", {"factor": 1})["ok"])
+        self.assertFalse(hook.special_execute("settle", {"account": "a", "factor": 0})["ok"])
+        self.assertTrue(hook.special_execute("status", {})["ok"])
 
 
 if __name__ == "__main__":

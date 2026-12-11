@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, io::Write, path::Path};
 
 pub const CATALOG: &str = include_str!("../../assets/war_catalog.json");
+pub const EFFECT_OVERRIDES: &str = include_str!("../../assets/effect_overrides.json");
 pub const ADDON_SHA256: &str = env!("CPV_ADDON_SHA256");
 
 pub fn verified_addon(path: &Path) -> Result<Vec<u8>> {
@@ -274,14 +275,84 @@ pub fn catalog(profile: &Path) -> Result<Value> {
             }
         }
     }
+    // Reference naming for effects the frozen snapshot does not carry (for
+    // example the 2026-12-08 Automaton Network Squadron). Applied after the
+    // live merge so a captured catalog keeps the reviewed Chinese names.
+    let overrides: Value = serde_json::from_str(EFFECT_OVERRIDES)?;
+    if let Some(table) = overrides.as_object() {
+        let mut rows = meta["effects"].as_array().cloned().unwrap_or_default();
+        for (key, patch) in table {
+            let Ok(id) = key.parse::<i64>() else {
+                continue;
+            };
+            let Some(fields) = patch.as_object() else {
+                continue;
+            };
+            match rows.iter_mut().find(|row| row["id"] == id) {
+                Some(row) => {
+                    for (name, value) in fields {
+                        row[name] = value.clone();
+                    }
+                }
+                None => {
+                    let mut row = json!({"id": id, "effectType": 0, "cached": true});
+                    for (name, value) in fields {
+                        row[name] = value.clone();
+                    }
+                    rows.push(row);
+                }
+            }
+        }
+        meta["effects"] = json!(rows);
+    }
     // Large game string dictionary stays inside the core; UI only receives display records.
     Ok(
         json!({"effects":meta["effects"],"planets":meta["planets"],"revision":meta["catalog_revision"]}),
     )
 }
 
-pub fn save_planet_catalog(profile: &Path, document: &Value) -> Result<()> {
-    let war_id = integer(&document["warId"], 1, i64::from(u32::MAX))?;
+/// Armory list for the UI: the packaged catalog plus every id the game itself
+/// reported through the proxy, so new weapons and stratagems need no edit here.
+pub fn armory_catalog(profile: &Path) -> Result<Value> {
+    let mut catalog: Value =
+        serde_json::from_str(include_str!("../../ui/assets/armory_catalog.json"))?;
+    let Ok(live) = read_json(&profile.join("war-proxy/item-catalog.json")) else {
+        return Ok(catalog);
+    };
+    let mut added = (0u32, 0u32);
+    for (section, live_key) in [("weapons", "weapons"), ("stratagems", "stratagems")] {
+        let Some(rows) = catalog[section].as_array_mut() else {
+            continue;
+        };
+        let mut known: BTreeSet<i64> = rows.iter().filter_map(|row| row["id"].as_i64()).collect();
+        let Some(ids) = live[live_key].as_array() else {
+            continue;
+        };
+        for id in ids.iter().filter_map(Value::as_i64) {
+            if id <= 0 || !known.insert(id) {
+                continue;
+            }
+            let label = if section == "weapons" { "武器" } else { "战备" };
+            rows.push(json!({
+                "id": id,
+                "kind": "primary",
+                "code": "",
+                "name": format!("{label} #{id}"),
+                "zh": null,
+                "live": true,
+            }));
+            if section == "weapons" {
+                added.0 += 1;
+            } else {
+                added.1 += 1;
+            }
+        }
+    }
+    catalog["live_added"] = json!({"weapons": added.0, "stratagems": added.1});
+    Ok(catalog)
+}
+
+pub fn save_planet_catalog(profile: &Path, document: &Value) -> Result<()> {    let war_id = integer(&document["warId"], 1, i64::from(u32::MAX))?;
     let rows = document["planets"]
         .as_array()
         .filter(|rows| !rows.is_empty() && rows.len() <= 10001)
@@ -316,8 +387,14 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
     #[test]
-    fn normalize_and_reject() {
-        let t = validate_targets(&json!([{"planet":1,"effects":[1346,1346,1431]}])).unwrap();
+    fn effect_overrides_cover_new_terms() {
+        let table: Value = serde_json::from_str(EFFECT_OVERRIDES).unwrap();
+        assert_eq!(table["1435"]["name"], json!("机器人网络中队"));
+        assert!(table["1436"]["name"].as_str().is_some_and(|name| !name.is_empty()));
+    }
+
+    #[test]
+    fn normalize_and_reject() {        let t = validate_targets(&json!([{"planet":1,"effects":[1346,1346,1431]}])).unwrap();
         assert_eq!(t[0]["effects"], json!([1346, 1431]));
         assert_eq!(t[0]["defense_hours"], 48);
         assert_eq!(t[0]["campaign_count"], 20);

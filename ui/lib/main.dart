@@ -189,6 +189,7 @@ class _CpvAppState extends State<CpvApp>
   int settingsRevision = 0;
   bool working = false, polling = false;
   bool checkingUpdates = false;
+  bool refreshingEffects = false;
   UpdateInfo? latestUpdate;
   bool updateFailed = false;
   String query = '';
@@ -535,6 +536,34 @@ class _CpvAppState extends State<CpvApp>
         note(e);
       }
     });
+  }
+
+  bool get hiddenUnlocked => settings['specialUnlocked'] == true;
+  int versionTaps = 0;
+  DateTime lastVersionTap = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Seven quick taps on the version label ask for the hidden code.
+  Future<void> tapVersion(BuildContext anchor) async {
+    final now = DateTime.now();
+    if (now.difference(lastVersionTap) > const Duration(seconds: 8)) {
+      versionTaps = 0;
+    }
+    lastVersionTap = now;
+    versionTaps++;
+    if (versionTaps < 7) return;
+    versionTaps = 0;
+    await unlockHidden(anchor);
+  }
+
+  Future<void> unlockHidden(BuildContext anchor) async {
+    final route = navigator.currentState;
+    if (route == null) return;
+    final accepted = await showDialog<bool>(
+      context: route.context,
+      builder: (context) => _HiddenCodeDialog(english: en),
+    );
+    if (!mounted || accepted != true) return;
+    await setting({'specialUnlocked': !hiddenUnlocked});
   }
 
   void clearPreviousTheme() {
@@ -1474,6 +1503,7 @@ class _CpvAppState extends State<CpvApp>
                                                   1 => catalogPage(),
                                                   2 => connectionPage(),
                                                   4 => inventoryPage(),
+                                                  5 => specialPage(),
                                                   _ => settingsPage(),
                                                 },
                                               ),
@@ -1542,6 +1572,8 @@ class _CpvAppState extends State<CpvApp>
       (t('连接游戏', 'Connect game'), Icons.cable_rounded, Icons.cable),
       (t('软件设置', 'App settings'), Icons.tune_rounded, Icons.tune),
       (t('军械库', 'Armory'), Icons.inventory_2_outlined, Icons.inventory_2),
+      if (hiddenUnlocked)
+        (t('特殊功能', 'Special'), Icons.extension_outlined, Icons.extension),
     ];
     return glass(
       Padding(
@@ -1597,7 +1629,7 @@ class _CpvAppState extends State<CpvApp>
               child: ListView(
                 padding: EdgeInsets.zero,
                 children: [
-                  for (final index in [0, 1, 4, 2, 3])
+                  for (final index in [0, 1, 4, 2, 3, if (hiddenUnlocked) 5])
                     Padding(
                       padding: const EdgeInsets.only(bottom: 4),
                       child: Builder(
@@ -1708,18 +1740,25 @@ class _CpvAppState extends State<CpvApp>
                     ),
                   ),
                 ),
-                if (wide) ...[
-                  const Spacer(),
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: Text(
-                      'v$currentVersion',
-                      style: appTheme.textTheme.labelSmall?.copyWith(
-                        color: colors.onSurfaceVariant,
+                if (wide) const Spacer(),
+                Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: InkWell(
+                    key: const ValueKey('version-label'),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => tapVersion(context),
+                    onLongPress: () => unlockHidden(context),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                      child: Text(
+                        wide ? 'v$currentVersion' : 'v$currentVersion'.split('.').first,
+                        style: appTheme.textTheme.labelSmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
                       ),
                     ),
                   ),
-                ],
+                ),
               ],
             ),
           ],
@@ -1734,7 +1773,7 @@ class _CpvAppState extends State<CpvApp>
       Expanded(
         child: windowDrag(
           Text(
-            '${t('工作台', 'Workspace')}  /  ${[t('星球方案', 'Planet plans'), t('效果列表', 'Effect library'), t('连接游戏', 'Connect game'), t('软件设置', 'App settings'), t('军械库', 'Armory')][page]}',
+            '${t('工作台', 'Workspace')}  /  ${[t('星球方案', 'Planet plans'), t('效果列表', 'Effect library'), t('连接游戏', 'Connect game'), t('软件设置', 'App settings'), t('军械库', 'Armory'), t('特殊功能', 'Special')][page]}',
             style: const TextStyle(fontSize: 13),
           ),
           key: const ValueKey('window-header-drag-zone'),
@@ -2118,9 +2157,37 @@ class _CpvAppState extends State<CpvApp>
         '按类型查找；中英文名称和 ID 都能搜索。',
         'Search by type, Chinese or English name, or ID.',
       ),
-      [],
+      [
+        OutlinedButton.icon(
+          onPressed: refreshingEffects ? null : refreshEffects,
+          icon: const Icon(Icons.sync, size: 18),
+          label: Text(t('更新效果目录', 'Refresh effects')),
+        ),
+      ],
     ),
   );
+
+  Future<void> refreshEffects() async {
+    setState(() => refreshingEffects = true);
+    try {
+      final next = Json.from(await widget.core.call('bootstrap'));
+      final rows = _CpvAppState.rows(next['catalog']?['effects'] ?? const []);
+      if (!mounted) return;
+      final known = effects.map((row) => row['id']).toSet();
+      final added = rows.where((row) => !known.contains(row['id'])).length;
+      if (rows.isNotEmpty) setState(() => effects = rows);
+      note(
+        t(
+          '效果目录已更新：新增 $added 条，共 ${rows.length} 条',
+          'Effect library updated: $added new, ${rows.length} total',
+        ),
+      );
+    } catch (error) {
+      note(error);
+    } finally {
+      if (mounted) setState(() => refreshingEffects = false);
+    }
+  }
   Future<void> installCertificateWithAuthorization() async {
     final progress = showDialog<void>(
       context: navigator.currentState!.overlay!.context,
@@ -2627,6 +2694,14 @@ class _CpvAppState extends State<CpvApp>
   }
 
   Widget inventoryPage() => _InventoryPage(
+    core: widget.core,
+    english: en,
+    proxyState: state,
+    surface: (child) => glass(child),
+    heading: heading,
+  );
+
+  Widget specialPage() => _SpecialPage(
     core: widget.core,
     english: en,
     proxyState: state,
@@ -3237,9 +3312,18 @@ class _CpvAppState extends State<CpvApp>
                 ),
               ),
               const SizedBox(height: 12),
-              Text(
-                '$title${currentVersion.isEmpty ? '' : ' · $currentVersion'}\n'
-                'Rust + Flutter · Material 3 Expressive\nAGPL-3.0-only',
+              InkWell(
+                key: const ValueKey('version-label-settings'),
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => tapVersion(context),
+                onLongPress: () => unlockHidden(context),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  child: Text(
+                    '$title${currentVersion.isEmpty ? '' : ' · $currentVersion'}\n'
+                    'Rust + Flutter · Material 3 Expressive\nAGPL-3.0-only',
+                  ),
+                ),
               ),
               const SizedBox(height: 14),
               Text('${t('作者', 'Author')}: 127MU'),
@@ -3395,6 +3479,52 @@ class _CpvAppState extends State<CpvApp>
   }
 }
 
+class _HiddenCodeDialog extends StatefulWidget {
+  const _HiddenCodeDialog({required this.english});
+
+  final bool english;
+
+  @override
+  State<_HiddenCodeDialog> createState() => _HiddenCodeDialogState();
+}
+
+class _HiddenCodeDialogState extends State<_HiddenCodeDialog> {
+  final controller = TextEditingController();
+
+  String t(String zh, String en) => widget.english ? en : zh;
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  void submit(String value) =>
+      Navigator.pop(context, value.trim().toLowerCase() == '127_mu');
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(t('隐藏口令', 'Hidden code')),
+    content: TextField(
+      controller: controller,
+      autofocus: true,
+      obscureText: true,
+      decoration: InputDecoration(labelText: t('输入口令', 'Enter code')),
+      onSubmitted: submit,
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context, false),
+        child: Text(t('取消', 'Cancel')),
+      ),
+      FilledButton(
+        onPressed: () => submit(controller.text),
+        child: Text(t('确认', 'Confirm')),
+      ),
+    ],
+  );
+}
+
 class _InventoryPage extends StatefulWidget {
   const _InventoryPage({
     required this.core,
@@ -3421,12 +3551,14 @@ class _InventoryPageState extends State<_InventoryPage> {
   final customization = TextEditingController();
   List<Json> weapons = [], attachments = [], attachmentChanges = [];
   List<Json> stratagems = [];
+  List<Json> stratagemReference = [];
   Set<int> previewCategories = {};
   Set<int> attachmentUnlockWeapons = {};
   Set<int> weaponsWithAttachmentLicenses = {};
   bool enabled = false, busy = true, loaded = false;
   bool unlockAllWeapons = false;
   bool unlockAllStratagems = false;
+  bool unlockEverything = false;
   String? message;
   String t(String zh, String en) => widget.english ? en : zh;
 
@@ -3438,12 +3570,23 @@ class _InventoryPageState extends State<_InventoryPage> {
 
   Future<void> load() async {
     try {
-      final results = await Future.wait([
-        widget.core.call('inventory_preview'),
-        rootBundle.loadString('assets/armory_catalog.json'),
-      ]);
+      var source = await rootBundle.loadString('assets/armory_catalog.json');
+      try {
+        // The core merges every weapon and stratagem id the game reported, so
+        // new releases show up without editing the packaged catalog.
+        final live = await widget.core.call('armory_catalog');
+        if (live is Map && live['weapons'] is List) {
+          source = jsonEncode(live);
+        }
+      } catch (_) {
+        // Keep the packaged catalog when the core has no capture yet.
+      }
+      final results = await Future.wait([widget.core.call('inventory_preview')]);
       final plan = Json.from(results[0]);
-      final catalog = Json.from(jsonDecode(results[1] as String));
+      final catalog = Json.from(jsonDecode(source));
+      final reference = catalog['stratagemReference'] is Map
+          ? Json.from(catalog['stratagemReference'] as Map)
+          : null;
       if (!mounted) return;
       add.text = (plan['items'] as List).map((row) => row['mixId']).join(', ');
       final overrides = plan['customization'] as List;
@@ -3454,6 +3597,9 @@ class _InventoryPageState extends State<_InventoryPage> {
         weapons = _CpvAppState.rows(catalog['weapons']);
         attachments = _CpvAppState.rows(catalog['attachments']);
         stratagems = _CpvAppState.rows(catalog['stratagems']);
+        stratagemReference = reference == null
+            ? stratagems
+            : _CpvAppState.rows(reference['live'] ?? const []);
         previewCategories = (plan['previewCategories'] as List? ?? [])
             .cast<int>()
             .toSet();
@@ -3469,6 +3615,7 @@ class _InventoryPageState extends State<_InventoryPage> {
         enabled = plan['enabled'] == true;
         unlockAllWeapons = plan['unlockAllWeapons'] == true;
         unlockAllStratagems = plan['unlockAllStratagems'] == true;
+        unlockEverything = plan['unlockEverything'] == true;
         loaded = true;
       });
     } catch (_) {
@@ -3522,6 +3669,17 @@ class _InventoryPageState extends State<_InventoryPage> {
     return names.isEmpty ? t('未命名配件', 'Unnamed attachment') : names.join(' / ');
   }
 
+  String stratagemLabel(Json row) {
+    final name =
+        (widget.english ? row['name'] : row['zh'] ?? row['name']) as String;
+    final code = (row['code'] as String?) ?? '';
+    return [
+      if (code.isNotEmpty && !name.toLowerCase().startsWith(code.toLowerCase()))
+        code,
+      name,
+    ].join(' ');
+  }
+
   String slotName(int slot) => switch (slot) {
     1 => t('下挂', 'Underbarrel'),
     2 => t('瞄具', 'Optics'),
@@ -3569,10 +3727,23 @@ class _InventoryPageState extends State<_InventoryPage> {
                 hexId(id),
                 ...(item['slots'] as List).cast<int>().map(slotName),
               ].join(' · '),
-              _ArmoryCatalogKind.stratagem => t(
-                '战备数据 ID ${hexId(id)}',
-                'Stratagem data ID ${hexId(id)}',
-              ),
+              _ArmoryCatalogKind.stratagem => [
+                (widget.english ? item['categoryEn'] : item['categoryZh'])
+                        ?.toString() ??
+                    t('分类未核对', 'Category unverified'),
+                if ((item['code'] as String?)?.isNotEmpty == true) item['code'],
+                if (item['zhStatus'] != 'verified')
+                  t('中文未核对', 'Chinese unverified'),
+                if (item['codeStatus'] == 'unconfirmed')
+                  t('型号未确认', 'Model unconfirmed'),
+                if (item['equipChannel'] == 'ship')
+                  t('装备：舰船管理 → 战备', 'Equip: Ship Management → Stratagems')
+                else if (item['equipChannel'] == 'mission')
+                  t('任务目标，不是配装战备', 'Mission objective, not a loadout stratagem')
+                else if (item['equipChannel'] == 'event')
+                  t('活动奖励，不是常驻配装', 'Event reward, not a persistent loadout'),
+                t('战备数据 ID ${hexId(id)}', 'Stratagem data ID ${hexId(id)}'),
+              ].join(' · '),
             };
             final aliases = (item['names'] as List?)?.join(' ') ?? '';
             final searchable =
@@ -3637,9 +3808,8 @@ class _InventoryPageState extends State<_InventoryPage> {
                               return ListTile(
                                 title: Text(row.name),
                                 subtitle: Text(row.detail),
-                                onTap: kind == _ArmoryCatalogKind.stratagem
-                                    ? null
-                                    : () => Navigator.pop(context, [row.item]),
+                                onTap: () =>
+                                    Navigator.pop(context, [row.item]),
                               );
                             },
                           ),
@@ -3887,6 +4057,7 @@ class _InventoryPageState extends State<_InventoryPage> {
               'enabled': enabled,
               'unlockAllWeapons': unlockAllWeapons,
               if (unlockAllStratagems) 'unlockAllStratagems': true,
+              if (unlockEverything) 'unlockEverything': true,
               if (previewCategories.isNotEmpty)
                 'previewCategories': previewCategories.toList()..sort(),
               if (attachmentUnlockWeapons.isNotEmpty)
@@ -3894,7 +4065,7 @@ class _InventoryPageState extends State<_InventoryPage> {
                   ..sort(),
               'items': [
                 for (final id in parseIds(add.text))
-                  {'mixId': id, 'amount': 1, 'isDiscovered': false},
+                  {'mixId': id, 'amount': 1, 'isDiscovered': true},
               ],
               'customization': customization.text.trim().isEmpty
                   ? []
@@ -3908,8 +4079,8 @@ class _InventoryPageState extends State<_InventoryPage> {
       setState(() {
         if (disable) enabled = false;
         message = t(
-          '已保存。游戏下次读取库存时生效。',
-          'Saved. Applies the next time the game requests inventory.',
+          '已保存。游戏下次读取库存时会写入解锁项。',
+          'Saved. Unlocks are written on the next inventory request.',
         );
       });
     } catch (error) {
@@ -3933,8 +4104,8 @@ class _InventoryPageState extends State<_InventoryPage> {
       widget.heading(
         t('军械库', 'Armory'),
         t(
-          '管理武器、战备和配件的本地预览。',
-          'Manage local previews for weapons, stratagems and attachments.',
+          '解锁武器、战备、配件和外观；本地配装同样在游戏内解锁。',
+          'Unlock weapons, stratagems, attachments and cosmetics.',
         ),
         [],
       ),
@@ -3946,12 +4117,12 @@ class _InventoryPageState extends State<_InventoryPage> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(
-                t('本地库存预览（实验性）', 'Local inventory preview (experimental)'),
+                t('启用库存解锁（实验性）', 'Enable inventory unlock (experimental)'),
               ),
               subtitle: Text(
                 t(
-                  '需要开启连接页的代理。保存后在游戏下次读取库存时应用。',
-                  'Start the proxy on the Connection page. Changes apply on the next inventory request.',
+                  '需要开启连接页的代理。保存后在游戏下次读取库存时写入解锁项。',
+                  'Start the proxy on the Connection page. Changes are written as unlocks on the next inventory request.',
                 ),
               ),
               value: enabled,
@@ -3961,8 +4132,8 @@ class _InventoryPageState extends State<_InventoryPage> {
             ),
             Text(
               t(
-                '预览只影响本机军械库，物品可见性和装备结果取决于游戏。',
-                'Preview changes the local armory view. Visibility and equipping depend on the game.',
+                '解锁只改写本机军械库的库存响应，进度仍保存在游戏侧。',
+                'Unlock only rewrites the local armory inventory response; progress stays on the game side.',
               ),
             ),
             const SizedBox(height: 8),
@@ -3972,12 +4143,29 @@ class _InventoryPageState extends State<_InventoryPage> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(
-                t('解锁所有武器（本地预览）', 'Unlock all weapons (local preview)'),
+                t('解锁军械库全部内容', 'Unlock everything in the armory'),
               ),
               subtitle: Text(
                 t(
-                  '批量预览主武器、副武器和投掷物。未发布和未命名条目属于实验性预览。支援武器需通过战略配备使用。',
-                  'Preview primary weapons, secondary weapons and throwables. Unreleased and unnamed entries are experimental. Support weapons are used as stratagems.',
+                  '物品目录中的全部类别、全部武器、全部配件和全部战备许可一次性解锁。',
+                  'Unlocks every catalog category, weapon, attachment and stratagem permit at once.',
+                ),
+              ),
+              value: unlockEverything,
+              onChanged: busy || !loaded
+                  ? null
+                  : (value) => setState(() {
+                      unlockEverything = value;
+                      if (value) enabled = true;
+                    }),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(t('解锁所有武器', 'Unlock all weapons')),
+              subtitle: Text(
+                t(
+                  '批量解锁主武器、副武器和投掷物。未发布和未命名条目属于实验性解锁。支援武器需通过战略配备使用。',
+                  'Unlock primary weapons, secondary weapons and throwables. Unreleased and unnamed entries are experimental. Support weapons are used as stratagems.',
                 ),
               ),
               value: unlockAllWeapons,
@@ -3990,13 +4178,11 @@ class _InventoryPageState extends State<_InventoryPage> {
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: Text(
-                t('解锁所有战备（本地预览）', 'Unlock all stratagems (local preview)'),
-              ),
+              title: Text(t('解锁所有战备', 'Unlock all stratagems')),
               subtitle: Text(
                 t(
-                  '保存后，游戏重新读取库存时会补齐物品目录中的战备许可。战备能否装备由游戏决定。',
-                  'After saving, the next inventory refresh previews licenses from the item catalog. The game determines which stratagems can be equipped.',
+                  '保存后，游戏重新读取库存时会写入全部已上线战备许可（包括物品目录未单列的条目），可直接装备。',
+                  'After saving, the next inventory refresh writes every released stratagem permit, including entries the item catalog does not list, ready to equip.',
                 ),
               ),
               value: unlockAllStratagems,
@@ -4011,7 +4197,7 @@ class _InventoryPageState extends State<_InventoryPage> {
                     ? null
                     : () => pickCatalog(
                         t('战备目录', 'Stratagem catalog'),
-                        stratagems,
+                        stratagemReference,
                         kind: _ArmoryCatalogKind.stratagem,
                       ),
                 child: Text(t('浏览战备', 'Browse stratagems')),
@@ -4030,7 +4216,7 @@ class _InventoryPageState extends State<_InventoryPage> {
                   (8, '胜利姿势', 'Victory poses'),
                   (
                     0,
-                    '战团入口（内容仍需奖章购买）',
+                    '军债入口（内容仍需奖章购买）',
                     'Warbond access (contents still cost medals)',
                   ),
                   (9, '横幅（实验性）', 'Banners (experimental)'),
@@ -4058,7 +4244,7 @@ class _InventoryPageState extends State<_InventoryPage> {
                     previewCategories.contains(2)
                         ? t('已开启全部武器配件。', 'All weapon attachments are enabled.')
                         : t(
-                            '已选 ${attachmentUnlockWeapons.length} 件武器。仅预览物品目录里已有的配件。',
+                            '已选 ${attachmentUnlockWeapons.length} 件武器。仅解锁物品目录里已有的配件。',
                             '${attachmentUnlockWeapons.length} weapons selected. Uses attachments from the item catalog.',
                           ),
                   ),
@@ -4080,7 +4266,7 @@ class _InventoryPageState extends State<_InventoryPage> {
                     enabled: loaded && !busy,
                     onChanged: (_) => setState(() {}),
                     decoration: InputDecoration(
-                      labelText: t('预览拥有的物品 ID', 'Preview item IDs'),
+                      labelText: t('解锁的物品 ID', 'Unlock item IDs'),
                       hintText: t(
                         '逗号或空格分隔，可输入 0x 十六进制',
                         'Comma or space separated. 0x hex accepted.',
@@ -4141,7 +4327,7 @@ class _InventoryPageState extends State<_InventoryPage> {
               ),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
-              title: Text(t('配件预览（高级）', 'Customization preview (advanced)')),
+              title: Text(t('配件覆盖（高级）', 'Customization overrides (advanced)')),
               children: [
                 TextField(
                   controller: customization,
@@ -4166,7 +4352,7 @@ class _InventoryPageState extends State<_InventoryPage> {
                 ),
                 OutlinedButton(
                   onPressed: busy || !loaded ? null : () => save(disable: true),
-                  child: Text(t('关闭预览', 'Disable preview')),
+                  child: Text(t('关闭解锁', 'Disable unlock')),
                 ),
               ],
             ),
@@ -4175,6 +4361,499 @@ class _InventoryPageState extends State<_InventoryPage> {
                 padding: const EdgeInsets.only(top: 12),
                 child: Text(message!),
               ),
+          ],
+        ),
+      ),
+    ],
+  );
+}
+
+class _SpecialPage extends StatefulWidget {
+  const _SpecialPage({
+    required this.core,
+    required this.english,
+    required this.proxyState,
+    required this.surface,
+    required this.heading,
+  });
+
+  final CpvApi core;
+  final bool english;
+  final Json proxyState;
+  final Widget Function(Widget) surface;
+  final Widget Function(String, String, List<Widget>) heading;
+
+  @override
+  State<_SpecialPage> createState() => _SpecialPageState();
+}
+
+class _SpecialPageState extends State<_SpecialPage> {
+  final coinCount = TextEditingController(text: '10');
+  final coinGap = TextEditingController(text: '2');
+  final factor = TextEditingController(text: '10');
+  final green = TextEditingController(text: '0');
+  final orange = TextEditingController(text: '0');
+  final pink = TextEditingController(text: '0');
+  final search = TextEditingController();
+  List<Json> weapons = const [];
+  List<Json> logs = const [];
+  int coinMode = 0;
+  bool busy = false, loaded = false, logBusy = false;
+  bool rewardBadges = true;
+  Json? weapon;
+  Json? last;
+  String message = '';
+
+  String t(String zh, String en) => widget.english ? en : zh;
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+    refreshLog();
+  }
+
+  Future<void> refreshLog() async {
+    if (logBusy) return;
+    logBusy = true;
+    try {
+      final reply = Json.from(await widget.core.call('special_log'));
+      if (!mounted) return;
+      setState(() => logs = _CpvAppState.rows(reply['entries'] ?? const []));
+    } catch (_) {
+      // A missing log file simply means nothing has run yet.
+    } finally {
+      logBusy = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final controller in [coinCount, coinGap, factor, green, orange, pink, search]) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> load() async {
+    try {
+      final raw = await rootBundle.loadString('assets/armory_catalog.json');
+      final catalog = Json.from(jsonDecode(raw));
+      if (!mounted) return;
+      setState(() {
+        weapons = _CpvAppState.rows(catalog['weapons']);
+        loaded = true;
+      });
+    } catch (error) {
+      if (mounted) setState(() => message = Diagnostics.safe(error.toString()));
+    }
+  }
+
+  bool get ready => widget.proxyState['ready'] == true;
+
+  bool get tokenCaptured =>
+      ((widget.proxyState['health'] as Map?)?['special'] as Map?)?['token'] ==
+      true;
+
+  int intOf(TextEditingController controller, int fallback) =>
+      int.tryParse(controller.text.trim()) ?? fallback;
+
+  String label(Json row) {
+    final code = (row['code'] as String?) ?? '';
+    final name = (widget.english ? row['name'] : row['zh'] ?? row['name']) as String;
+    return [code, name].where((value) => value.isNotEmpty).join(' ');
+  }
+
+  Future<void> run(String action, Json params) async {
+    setState(() {
+      busy = true;
+      message = '';
+    });
+    try {
+      var reply = Json.from(
+        await widget.core.call('special', {'action': action, 'params': params}),
+      );
+      if (reply['pending'] == true) {
+        for (var attempt = 0; attempt < 90; attempt++) {
+          await Future<void>.delayed(const Duration(milliseconds: 700));
+          final result = Json.from(await widget.core.call('special_result'));
+          if (result.isEmpty || result['id'] == null) continue;
+          if (result['pending'] == true) continue;
+          reply = result;
+          break;
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        last = reply;
+        message = (reply['message'] ?? '').toString();
+      });
+    } catch (error) {
+      if (mounted) setState(() => message = Diagnostics.safe(error.toString()));
+    } finally {
+      if (mounted) setState(() => busy = false);
+      await refreshLog();
+    }
+  }
+
+  Future<void> pickWeapon() async {
+    var query = '';
+    final picked = await showDialog<Json>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, refresh) {
+          final rows = weapons
+              .where(
+                (row) => label(row).toLowerCase().contains(query.toLowerCase()) ||
+                    '${row['id']}'.contains(query),
+              )
+              .take(200)
+              .toList();
+          return AlertDialog(
+            title: Text(t('选择武器', 'Choose a weapon')),
+            content: SizedBox(
+              width: 520,
+              height: 420,
+              child: Column(
+                children: [
+                  TextField(
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.search),
+                      hintText: t('搜索型号、名称或 ID', 'Search model, name or ID'),
+                    ),
+                    onChanged: (value) => refresh(() => query = value),
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: rows.length,
+                      itemBuilder: (context, index) => ListTile(
+                        title: Text(label(rows[index])),
+                        subtitle: Text(
+                          'ID ${rows[index]['id']} · ${rows[index]['kind']}',
+                        ),
+                        onTap: () => Navigator.pop(context, rows[index]),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(t('取消', 'Cancel')),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (picked != null && mounted) setState(() => weapon = picked);
+  }
+
+  Json samples() => {
+    'samples': [
+      intOf(green, 0),
+      intOf(orange, 0),
+      intOf(pink, 0),
+    ],
+  };
+
+  Widget numberField(
+    String labelText,
+    TextEditingController controller, {
+    String? hint,
+  }) => TextField(
+    controller: controller,
+    enabled: !busy,
+    keyboardType: TextInputType.number,
+    decoration: InputDecoration(labelText: labelText, hintText: hint),
+  );
+
+  Widget statusCard() => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        ready
+            ? t('代理已就绪。进游戏后会自动抓到会话。', 'Proxy ready. The session is captured when the game connects.')
+            : t('先在连接页启动代理，再进入游戏。', 'Start the proxy on the Connect page, then open the game.'),
+      ),
+      const SizedBox(height: 6),
+      Text(tokenCaptured ? t('已抓到会话', 'Session captured') : t('尚未抓到会话', 'No session yet')),
+      const SizedBox(height: 6),
+      Builder(
+        builder: (context) {
+          final health = widget.proxyState['health'] as Map?;
+          final catalog = health?['item_catalog'] as Map?;
+          final inventory = health?['inventory'] as Map?;
+          final permits = catalog?['permits'] ?? 0;
+          final categories = (catalog?['categories'] as Map?)?.length ?? 0;
+          final written = inventory?['added'] ?? 0;
+          return Text(
+            t(
+              '物品目录：$permits 条战备许可 / $categories 个类别；最近一次库存写入 $written 项',
+              'Catalog: $permits stratagem permits in $categories categories; last inventory write $written rows',
+            ),
+          );
+        },
+      ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        children: [
+          OutlinedButton(
+            onPressed: busy || !ready ? null : () => run('identity', {}),
+            child: Text(t('抓取身份', 'Fetch identity')),
+          ),
+          OutlinedButton(
+            onPressed: busy || !ready ? null : () => run('status', {}),
+            child: Text(t('刷新状态', 'Refresh status')),
+          ),
+        ],
+      ),
+    ],
+  );
+
+  Widget coinCard() => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(t('币种', 'Currency')),
+      const SizedBox(height: 6),
+      SegmentedButton<int>(
+        segments: [
+          ButtonSegment(value: 0, label: Text(t('蓝币', 'Super credits'))),
+          ButtonSegment(value: 1, label: Text(t('奖章', 'Medals'))),
+          ButtonSegment(value: 2, label: Text(t('黄币', 'Requisition'))),
+        ],
+        selected: {coinMode},
+        onSelectionChanged: busy
+            ? null
+            : (value) => setState(() => coinMode = value.first),
+      ),
+      const SizedBox(height: 12),
+      Row(
+        children: [
+          Expanded(child: numberField(t('次数', 'Runs'), coinCount)),
+          const SizedBox(width: 12),
+          Expanded(child: numberField(t('间隔（秒）', 'Gap (s)'), coinGap)),
+        ],
+      ),
+      const SizedBox(height: 12),
+      FilledButton.icon(
+        onPressed: busy || !ready || !tokenCaptured
+            ? null
+            : () => run('coin', {
+                'mode': coinMode,
+                'count': intOf(coinCount, 0),
+                'gap': intOf(coinGap, 0),
+              }),
+        icon: const Icon(Icons.play_arrow),
+        label: Text(t('开始发送', 'Start')),
+      ),
+    ],
+  );
+
+  Widget settleCard() => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(weapon == null ? t('未选择武器', 'No weapon selected') : label(weapon!)),
+        subtitle: weapon == null ? null : Text('ID ${weapon!['id']}'),
+        trailing: OutlinedButton(
+          onPressed: busy ? null : pickWeapon,
+          child: Text(t('选择', 'Choose')),
+        ),
+      ),
+      Row(
+        children: [
+          Expanded(child: numberField(t('经验倍率', 'XP factor'), factor)),
+          const SizedBox(width: 12),
+          Expanded(child: numberField(t('绿样本', 'Green samples'), green)),
+        ],
+      ),
+      const SizedBox(height: 12),
+      Row(
+        children: [
+          Expanded(child: numberField(t('橙样本', 'Orange samples'), orange)),
+          const SizedBox(width: 12),
+          Expanded(child: numberField(t('粉样本', 'Pink samples'), pink)),
+        ],
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(t('附带奖励徽章', 'Include reward badges')),
+        value: rewardBadges,
+        onChanged: busy ? null : (value) => setState(() => rewardBadges = value),
+      ),
+      FilledButton.icon(
+        onPressed: busy || !ready || !tokenCaptured
+            ? null
+            : () => run('settle', {
+                if (weapon != null) 'weapon': weapon!['id'],
+                'factor': intOf(factor, 1),
+                'reward_badges': rewardBadges,
+                ...samples(),
+              }),
+        icon: const Icon(Icons.send),
+        label: Text(t('发送结算', 'Send settlement')),
+      ),
+    ],
+  );
+
+  Widget weaponList() {
+    final query = search.text.trim().toLowerCase();
+    final rows = weapons
+        .where(
+          (row) => query.isEmpty ||
+              label(row).toLowerCase().contains(query) ||
+              '${row['id']}'.contains(query),
+        )
+        .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TextField(
+          controller: search,
+          enabled: !busy,
+          decoration: InputDecoration(
+            prefixIcon: const Icon(Icons.search),
+            labelText: t('搜索武器（含新武器）', 'Search weapons (new ones included)'),
+          ),
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 6),
+        Text(t('共 ${rows.length} 件', '${rows.length} weapons')),
+        const SizedBox(height: 6),
+        SizedBox(
+          height: 320,
+          child: ListView.builder(
+            itemCount: rows.length,
+            itemBuilder: (context, index) {
+              final row = rows[index];
+              return ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(label(row)),
+                subtitle: Text('ID ${row['id']} · ${row['kind']}'),
+                trailing: TextButton(
+                  onPressed: busy || !ready || !tokenCaptured
+                      ? null
+                      : () {
+                          setState(() => weapon = row);
+                          run('settle', {
+                            'weapon': row['id'],
+                            'factor': intOf(factor, 1),
+                            'reward_badges': rewardBadges,
+                            ...samples(),
+                          });
+                        },
+                  child: Text(t('刷经验', 'Farm XP')),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget logCard() => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              t('运行日志', 'Run log'),
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          TextButton.icon(
+            onPressed: logBusy ? null : refreshLog,
+            icon: const Icon(Icons.refresh, size: 18),
+            label: Text(t('刷新', 'Refresh')),
+          ),
+        ],
+      ),
+      Text(t('最近 ${logs.length} 条', '${logs.length} entries')),
+      const SizedBox(height: 6),
+      Container(
+        height: 220,
+        width: double.infinity,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Theme.of(context).dividerColor),
+        ),
+        child: logs.isEmpty
+            ? Center(child: Text(t('还没有日志', 'No entries yet')))
+            : ListView.builder(
+                reverse: true,
+                padding: const EdgeInsets.all(8),
+                itemCount: logs.length,
+                itemBuilder: (context, index) {
+                  final row = logs[logs.length - 1 - index];
+                  final ok = row['ok'] == true;
+                  return Text(
+                    '${row['time'] ?? ''}  ${row['action'] ?? ''}  ${row['message'] ?? ''}',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: ok ? null : Theme.of(context).colorScheme.error,
+                    ),
+                  );
+                },
+              ),
+      ),
+    ],
+  );
+
+  Widget resultCard() => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      if (message.isNotEmpty) Text(message),
+      if (last?['result'] != null)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(
+            const JsonEncoder.withIndent('  ').convert(last!['result']),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    padding: const EdgeInsets.only(bottom: 20),
+    children: [
+      widget.heading(
+        t('特殊功能', 'Special'),
+        t('会话、进度与武器经验，全部经本机代理转发。', 'Session, progression and weapon XP, all relayed by the local proxy.'),
+        [],
+      ),
+      const SizedBox(height: 14),
+      widget.surface(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            statusCard(),
+            const Divider(height: 28),
+            Text(t('发送进度', 'Send progress'), style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            coinCard(),
+            const Divider(height: 28),
+            Text(t('隔空结算', 'Remote settlement'), style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            settleCard(),
+            const Divider(height: 28),
+            Text(t('武器经验', 'Weapon XP'), style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            if (loaded) weaponList() else const LinearProgressIndicator(),
+            const Divider(height: 28),
+            logCard(),
+            const SizedBox(height: 12),
+            resultCard(),
           ],
         ),
       ),

@@ -43,15 +43,24 @@ def main():
         assert core.call('catalog')['planets'] == planets
         armory = core.call('inventory_preview')
         assert armory == {'enabled': True, 'items': [], 'customization': []}
-        armory['items'] = [{'mixId': 2112173638, 'amount': 1, 'isDiscovered': False}]
+        armory['items'] = [{'mixId': 2112173638, 'amount': 1, 'isDiscovered': True}]
         armory['unlockAllWeapons'] = True
         assert core.call('inventory_preview', armory) == armory
         core.call('inventory_preview', {**armory, 'unlockAllWeapons': 'true'}, error=True)
+        core.call('inventory_preview', {**armory, 'unlockEverything': 'yes'}, error=True)
+        armory['unlockEverything'] = True
+        assert core.call('inventory_preview', armory) == armory
+        assert core.call('special_result') == {}
+        core.call('special', {'action': 'nope'}, error=True)
+        core.call('special', {'action': 'status', 'params': {'probe': 1}})
+        command = json.loads((profile/'war-proxy/special-command.json').read_text('utf8'))
+        assert command['action'] == 'status' and command['params'] == {'probe': 1}
         armory_path = profile/'war-proxy/inventory-preview.json'
         armory_path.write_text(json.dumps({**armory, 'remove': [2112173638]}), 'utf8')
         assert core.call('inventory_preview') == armory
         assert core.call('inventory_preview', {**armory, 'remove': [2112173638]}) == armory
         assert 'remove' not in json.loads(armory_path.read_text('utf8'))
+        assert '1119259337' not in armory_path.read_text('utf8')
         core.call('save_target',{'target':{'planet':64,'effects':[1346,1431],'force_open':True}})
         saved=(profile/'war-targets.json').read_bytes()
         core.call('save_target',{'target':{'planet':-1,'effects':[]}},error=True)

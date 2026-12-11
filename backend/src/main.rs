@@ -44,6 +44,9 @@ fn validate_inventory_preview(plan: &Value) -> Result<()> {
     if let Some(value) = plan.get("unlockAllStratagems") {
         ensure!(value.is_boolean(), "Invalid unlock-all-stratagems switch");
     }
+    if let Some(value) = plan.get("unlockEverything") {
+        ensure!(value.is_boolean(), "Invalid unlock-everything switch");
+    }
     if let Some(categories) = plan.get("previewCategories") {
         let rows = records(categories, "previewCategories")?;
         ensure!(
@@ -417,6 +420,14 @@ impl Host {
             let licenses = catalog["stratagemLicenses"]
                 .as_array()
                 .context("Missing stratagem licenses")?;
+            // Released stratagem ids are unlocked even when the item catalog
+            // has no licence row for them (e.g. the Vulture series).
+            let stratagems: Vec<Value> = catalog["stratagemReference"]["live"]
+                .as_array()
+                .context("Missing stratagem reference")?
+                .iter()
+                .filter_map(|row| row["id"].as_u64().filter(|id| *id > 0).map(|id| json!(id)))
+                .collect();
             let mut item_ids = catalog["progressionItemIds"]
                 .as_object()
                 .context("Missing progression catalog")?
@@ -431,6 +442,7 @@ impl Host {
                     serde_json::to_string(&armory_weapon_catalog(&catalog)?)?,
                 )
                 .env("CPV_ARMORY_ITEM_IDS", serde_json::to_string(&item_ids)?)
+                .env("CPV_ARMORY_STRATAGEMS", serde_json::to_string(&stratagems)?)
                 .env("CPV_ARMORY_ATTACHMENT_IDS", serde_json::to_string(attachments)?);
         }
         let mut child = platform::hidden(&mut c).spawn()?;
@@ -623,6 +635,56 @@ impl Host {
                 }
                 Ok(plan)
             }
+            "armory_catalog" => cpv_core::armory_catalog(&self.profile),
+            "special" => {
+                // Hidden feature: one command file goes to the running proxy, the
+                // proxy signs and sends the request, the result file comes back.
+                let action = args["action"]
+                    .as_str()
+                    .context("Missing special action")?;
+                ensure!(
+                    matches!(action, "status" | "coin" | "settle" | "identity"),
+                    "Unknown special action"
+                );
+                let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
+                ensure!(params.is_object(), "Invalid special parameters");
+                ensure!(
+                    serde_json::to_vec(&params)?.len() <= 4096,
+                    "Special parameters too large"
+                );
+                let id = format!("{:.0}-{}", now() * 1000., action);
+                let command = json!({"id": id.clone(), "action": action, "params": params});
+                let result = self.root().join("special-result.json");
+                let _ = fs::remove_file(&result);
+                write_json(&self.root().join("special-command.json"), &command)?;
+                let deadline = std::time::Instant::now() + Duration::from_secs(8);
+                while std::time::Instant::now() < deadline {
+                    if let Ok(report) = read_json(&result) {
+                        if report["id"] == json!(id) {
+                            return Ok(report);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                Ok(json!({"id": id, "pending": true}))
+            }
+            "special_result" => {
+                let path = self.root().join("special-result.json");
+                if path.exists() {
+                    Ok(read_json(&path)?)
+                } else {
+                    Ok(json!({}))
+                }
+            }
+            "special_log" => {
+                let path = self.root().join("special-log.json");
+                let entries = if path.exists() {
+                    read_json(&path)?.get("entries").cloned().unwrap_or_else(|| json!([]))
+                } else {
+                    json!([])
+                };
+                Ok(json!({"entries": entries}))
+            }
             "settings" => {
                 ensure!(args.is_object(), "Invalid settings");
                 let mut next = self.settings.clone();
@@ -657,6 +719,7 @@ impl Host {
                         }
                         "runtime" => ensure!(value.is_string(), "Invalid runtime"),
                         "diagnostics" => ensure!(value.is_boolean(), "Invalid diagnostics switch"),
+                        "specialUnlocked" => ensure!(value.is_boolean(), "Invalid hidden switch"),
                         "backgroundImage" | "backgroundVideo" | "backgroundVideoPreview" => ensure!(
                             value.is_null()
                                 || value.as_str().is_some_and(|path| path.len() <= 32768),
