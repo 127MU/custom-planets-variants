@@ -1583,36 +1583,15 @@ class _CpvAppState extends State<CpvApp>
                                       CrossAxisAlignment.stretch,
                                   children: [
                                     TweenAnimationBuilder<double>(
-                                      tween: Tween(
-                                        end: expandedSidebar ? 232.0 : 76.0,
-                                      ),
-                                      duration:
-                                          MediaQuery.disableAnimationsOf(
-                                                context,
-                                              ) ||
-                                              !wide
+                                      tween: Tween(end: expandedSidebar ? 1.0 : 0.0),
+                                      duration: MediaQuery.disableAnimationsOf(context)
                                           ? Duration.zero
-                                          : const Duration(milliseconds: 200),
-                                      curve: Curves.easeOutCubic,
-                                      builder: (context, width, child) =>
-                                          SizedBox(
-                                            width: width,
-                                            child: ClipRect(
-                                              child: OverflowBox(
-                                                alignment: Alignment.centerLeft,
-                                                minWidth: expandedSidebar
-                                                    ? 232
-                                                    : 76,
-                                                maxWidth: expandedSidebar
-                                                    ? 232
-                                                    : 76,
-                                                child: child,
-                                              ),
-                                            ),
-                                          ),
-                                      child: sidebar(
-                                        expandedSidebar,
-                                        canToggle: wide,
+                                          : const Duration(milliseconds: 330),
+                                      curve: Curves.easeInOutCubicEmphasized,
+                                      builder: (context, progress, _) => SizedBox(
+                                        key: const ValueKey('sidebar-frame'),
+                                        width: 64 + 168 * progress,
+                                        child: sidebar(progress, expandedSidebar, canToggle: wide),
                                       ),
                                     ),
                                     SizedBox(width: wide ? 24 : 12),
@@ -1725,7 +1704,29 @@ class _CpvAppState extends State<CpvApp>
     );
   }
 
-  Widget sidebar(bool wide, {required bool canToggle}) {
+  Widget sidebar(double progress, bool wide, {required bool canToggle}) {
+    final reveal = const Interval(
+      .36,
+      1,
+      curve: Curves.easeOut,
+    ).transform(progress);
+    final lift = const Interval(
+      .32,
+      1,
+      curve: Curves.easeInOut,
+    ).transform(progress);
+    final inset = 9 + 3 * progress;
+    final inner = 64 + 168 * progress - 2 * inset;
+    Widget labelSlot(Widget label) => Expanded(
+      child: ClipRect(
+        child: OverflowBox(
+          alignment: Alignment.centerLeft,
+          minWidth: 156,
+          maxWidth: 156,
+          child: Opacity(opacity: reveal, child: label),
+        ),
+      ),
+    );
     final colors = appTheme.colorScheme;
     final destinations = [
       (t('星球方案', 'Planet plans'), Icons.dashboard_outlined, Icons.dashboard),
@@ -1742,53 +1743,71 @@ class _CpvAppState extends State<CpvApp>
     ];
     return glass(
       Padding(
-        padding: EdgeInsets.all(wide ? 12 : 8),
+        padding: EdgeInsets.all(inset),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: windowDrag(
-                    Row(
-                      mainAxisAlignment: wide
-                          ? MainAxisAlignment.start
-                          : MainAxisAlignment.center,
-                      children: [
-                        Image.asset('assets/cpv.png', width: 32, height: 32),
-                        if (wide) ...[
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: BrandTitle(
-                              text: title,
-                              style: appTheme.textTheme.titleSmall,
+            SizedBox(
+              height: 48 + (canToggle ? 40 * (1 - lift) : 0),
+              child: Stack(
+                children: [
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    height: 48,
+                    child: windowDrag(
+                      Row(
+                        children: [
+                          SizedBox(
+                            width: 46 - 6 * progress,
+                            child: Center(
+                              child: Image.asset(
+                                'assets/cpv.png',
+                                width: 32,
+                                height: 32,
+                              ),
                             ),
                           ),
+                          if (reveal > 0)
+                            labelSlot(
+                              Padding(
+                                padding: const EdgeInsets.only(right: 30),
+                                child: BrandTitle(
+                                  text: title,
+                                  style: appTheme.textTheme.titleSmall,
+                                ),
+                              ),
+                            ),
                         ],
-                      ],
+                      ),
+                      height: 48,
+                      key: const ValueKey('window-logo-drag-zone'),
                     ),
-                    height: 48,
-                    key: const ValueKey('window-logo-drag-zone'),
                   ),
-                ),
-                if (canToggle && wide)
-                  IconButton(
-                    tooltip: t('收起侧边栏', 'Collapse sidebar'),
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.menu_open, size: 20),
-                    onPressed: () => setting({'sidebarCollapsed': true}),
-                  ),
-              ],
-            ),
-            if (canToggle && !wide)
-              Align(
-                alignment: Alignment.center,
-                child: IconButton(
-                  tooltip: t('展开侧边栏', 'Expand sidebar'),
-                  icon: const Icon(Icons.menu, size: 20),
-                  onPressed: () => setting({'sidebarCollapsed': false}),
-                ),
+                  if (canToggle)
+                    Positioned(
+                      right: 3 * (1 - progress),
+                      top: 4 + 40 * (1 - lift),
+                      width: 40,
+                      height: 40,
+                      child: IconButton(
+                        tooltip: wide
+                            ? t('收起侧边栏', 'Collapse sidebar')
+                            : t('展开侧边栏', 'Expand sidebar'),
+                        icon: Transform.rotate(
+                          angle: progress * 3.14159265,
+                          child: const Icon(
+                            Icons.keyboard_double_arrow_right_rounded,
+                            size: 21,
+                          ),
+                        ),
+                        onPressed: () => setting({'sidebarCollapsed': wide}),
+                      ),
+                    ),
+                ],
               ),
+            ),
             const SizedBox(height: 8),
             Expanded(
               child: ListView(
@@ -1803,7 +1822,9 @@ class _CpvAppState extends State<CpvApp>
                               destinations[index];
                           final selected = index == page;
                           final shape = RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(wide ? 14 : 22),
+                            borderRadius: BorderRadius.circular(
+                              16 - 2 * progress,
+                            ),
                           );
                           return Semantics(
                             selected: selected,
@@ -1827,31 +1848,45 @@ class _CpvAppState extends State<CpvApp>
                                 child: Tooltip(
                                   message: label,
                                   excludeFromSemantics: wide,
-                                  child: ListTile(
-                                    contentPadding: EdgeInsets.symmetric(
-                                      horizontal: wide ? 12 : 0,
+                                  child: InkWell(
+                                    child: SizedBox(
+                                      height: 46,
+                                      child: Row(
+                                        children: [
+                                          SizedBox(
+                                            width: 46,
+                                            child: Icon(
+                                              selected ? selectedIcon : icon,
+                                              size: 22,
+                                              color: selected
+                                                  ? colors.onSecondaryContainer
+                                                  : colors.onSurfaceVariant,
+                                            ),
+                                          ),
+                                          if (reveal > 0)
+                                            labelSlot(
+                                              Text(
+                                                label,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: appTheme
+                                                    .textTheme
+                                                    .labelLarge
+                                                    ?.copyWith(
+                                                      color: selected
+                                                          ? colors
+                                                                .onSecondaryContainer
+                                                          : colors
+                                                                .onSurfaceVariant,
+                                                      fontWeight: selected
+                                                          ? FontWeight.w800
+                                                          : FontWeight.w500,
+                                                    ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
                                     ),
-                                    minTileHeight: 46,
-                                    horizontalTitleGap: 12,
-                                    minLeadingWidth: 22,
-                                    title: wide
-                                        ? Text(label)
-                                        : Icon(selected ? selectedIcon : icon),
-                                    leading: wide
-                                        ? Icon(selected ? selectedIcon : icon)
-                                        : null,
-                                    selected: selected,
-                                    selectedColor: colors.onSecondaryContainer,
-                                    textColor: colors.onSurfaceVariant,
-                                    iconColor: colors.onSurfaceVariant,
-                                    titleTextStyle: appTheme
-                                        .textTheme
-                                        .labelLarge
-                                        ?.copyWith(
-                                          fontWeight: selected
-                                              ? FontWeight.w800
-                                              : FontWeight.w500,
-                                        ),
                                     onTap: () {
                                       if (page == index) return;
                                       setState(() {
@@ -1872,59 +1907,81 @@ class _CpvAppState extends State<CpvApp>
               ),
             ),
             const Divider(height: 16),
-            Flex(
-              direction: wide ? Axis.horizontal : Axis.vertical,
-              mainAxisAlignment: wide
-                  ? MainAxisAlignment.start
-                  : MainAxisAlignment.center,
-              children: [
-                Tooltip(
-                  message: dark
-                      ? t('切换浅色模式', 'Use light mode')
-                      : t('切换深色模式', 'Use dark mode'),
-                  child: IconButton(
-                    key: themeToggle,
-                    icon: Icon(
-                      dark
-                          ? Icons.light_mode_outlined
-                          : Icons.dark_mode_outlined,
-                    ),
-                    onPressed: () => changeTheme(
-                      dark ? 'light' : 'dark',
-                      trigger: themeToggle,
-                    ),
-                  ),
-                ),
-                Tooltip(
-                  message: t('切换语言', 'Switch language'),
-                  child: IconButton(
-                    onPressed: () => setting({'language': en ? 'zh' : 'en'}),
-                    icon: Text(
-                      en ? '中' : 'EN',
-                      style: appTheme.textTheme.labelLarge,
-                    ),
-                  ),
-                ),
-                if (wide) const Spacer(),
-                Padding(
-                  padding: const EdgeInsets.only(right: 4),
-                  child: InkWell(
-                    key: const ValueKey('version-label'),
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: () => tapVersion(context),
-                    onLongPress: () => unlockHidden(context),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                      child: Text(
-                        wide ? 'v$currentVersion' : 'v$currentVersion'.split('.').first,
-                        style: appTheme.textTheme.labelSmall?.copyWith(
-                          color: colors.onSurfaceVariant,
+            SizedBox(
+              height: 120 - 80 * lift,
+              child: Stack(
+                children: [
+                  Positioned(
+                    left: 3 * (1 - progress),
+                    top: 0,
+                    width: 40,
+                    height: 40,
+                    child: Tooltip(
+                      message: dark
+                          ? t('切换浅色模式', 'Use light mode')
+                          : t('切换深色模式', 'Use dark mode'),
+                      child: IconButton(
+                        key: themeToggle,
+                        icon: Icon(
+                          dark
+                              ? Icons.light_mode_outlined
+                              : Icons.dark_mode_outlined,
+                        ),
+                        onPressed: () => changeTheme(
+                          dark ? 'light' : 'dark',
+                          trigger: themeToggle,
                         ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                  Positioned(
+                    left: 3 + 37 * (progress / .32).clamp(0.0, 1.0),
+                    top: 40 * (1 - lift),
+                    width: 40,
+                    height: 40,
+                    child: Tooltip(
+                      message: t('切换语言', 'Switch language'),
+                      child: IconButton(
+                        onPressed: () =>
+                            setting({'language': en ? 'zh' : 'en'}),
+                        icon: Text(
+                          en ? '中' : 'EN',
+                          style: appTheme.textTheme.labelLarge,
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    right: 0,
+                    top: 80 * (1 - lift),
+                    height: 40,
+                    width: 46 + (inner - 46) * .28,
+                    child: Tooltip(
+                      message: 'v$currentVersion',
+                      child: InkWell(
+                        key: const ValueKey('version-label'),
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => tapVersion(context),
+                        onLongPress: () => unlockHidden(context),
+                        child: Center(
+                          child: reveal == 0
+                              ? const Icon(Icons.info_outline_rounded, size: 19)
+                              : FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    'v$currentVersion',
+                                    style: appTheme.textTheme.labelSmall
+                                        ?.copyWith(
+                                          color: colors.onSurfaceVariant,
+                                        ),
+                                  ),
+                                ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
