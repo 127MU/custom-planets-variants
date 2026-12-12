@@ -60,6 +60,23 @@ pub fn validate_targets(input: &Value) -> Result<Value> {
             }
         }
         let mut t = json!({"planet": planet, "effects": effects});
+        // Dormant planets: the star map only draws a node when planetStatus
+        // carries it, so a dormant target has to inject the node itself.
+        let dormant = row.get("dormant").cloned().unwrap_or(json!(false));
+        ensure!(dormant.is_boolean(), "Invalid dormant switch");
+        if dormant == true {
+            let position = row
+                .get("position")
+                .ok_or_else(|| anyhow::anyhow!("休眠星需要坐标 / Dormant planet needs a position"))?;
+            for axis in ["x", "y"] {
+                let value = position[axis]
+                    .as_f64()
+                    .ok_or_else(|| anyhow::anyhow!("坐标必须为数字 / Invalid position"))?;
+                ensure!((-2.0..=2.0).contains(&value), "坐标超出范围 / Position out of range");
+            }
+            t["dormant"] = json!(true);
+            t["position"] = json!({"x": position["x"], "y": position["y"]});
+        }
         for (key, default) in [
             ("enabled", true),
             ("campaign", false),

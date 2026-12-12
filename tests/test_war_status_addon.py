@@ -51,8 +51,8 @@ class TestWarStatusAddon(unittest.TestCase):
                 owned = {"mixId": scythe_id, "amount": 1, "isDiscovered": False}
                 inventory = flow(addon.INVENTORY, {"items": [owned]})
                 hook.process_response(inventory)
-                expected = dict(manual, isDiscovered=True)
-                expected_owned = dict(owned, isDiscovered=True) if bulk else owned
+                expected = manual
+                expected_owned = owned
                 self.assertEqual(json.loads(inventory.response.content),
                                  {"items": [expected_owned, expected]})
             missing = flow(addon.ITEM_CATALOG, [])
@@ -114,7 +114,7 @@ class TestWarStatusAddon(unittest.TestCase):
                 hook.process_response(sample)
                 items = json.loads(sample.response.content)["items"]
                 self.assertEqual([row["mixId"] for row in items], expected)
-                self.assertEqual(items[:2], [owned, dict(manual, isDiscovered=True)])
+                self.assertEqual(items[:2], [owned, manual])
 
     def test_attachment_preview_matches_weapon_and_option_in_any_slot(self):
         def preset(weapon, index, slots):
@@ -803,9 +803,28 @@ class TestWarStatusAddon(unittest.TestCase):
         result = addon.rewrite_inventory({"items": [], "customization": []}, plan, (), {"11": [7]},
                                          {}, (7, 8, 9))
         self.assertEqual([row["mixId"] for row in result["items"]], [7, 8, 9])
-        self.assertTrue(all(row["isDiscovered"] for row in result["items"]))
+        self.assertTrue(all(row["isDiscovered"] is False for row in result["items"]))
 
+    def test_progression_claims_every_warbond_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            hook = addon.WarStatusAddon()
+            hook.plan_path = Path(directory) / "plan.json"
+            hook.plan_path.with_name("inventory-preview.json").write_text(json.dumps(
+                {"enabled": True, "items": [], "customization": [],
+                 "unlockAllStratagems": True}), encoding="utf-8")
+            passes = flow(addon.SEASON_PASS, [{"itemIds": [11, 22]}, {"itemIds": [22, 33]}])
+            hook.process_response(passes)
+            self.assertEqual(hook.warbond_items, {11, 22, 33})
+            progression = flow(addon.PROGRESSION, {"purchasedSeasonPassItems": [11]})
+            hook.process_response(progression)
+            self.assertEqual(
+                json.loads(progression.response.content)["purchasedSeasonPassItems"],
+                [11, 22, 33])
+            again = flow(addon.PROGRESSION, {"purchasedSeasonPassItems": [11, 22, 33]})
+            hook.process_response(again)
+            self.assertEqual(hook.progression["status"], "unchanged")
 
+    def test_signature_is_stable_and_bound_to_body_and_bucket(self):
         stamp = 1_700_000_000_000_000
         first = addon.sign_request(stamp, b'{"a":1}')
         self.assertEqual(first, addon.sign_request(stamp, b'{"a":1}'))

@@ -1199,6 +1199,33 @@ class _CpvAppState extends State<CpvApp>
     }
   }
 
+  Future<void> addDormantPlanet() async {
+    final values = await showDialog<_DormantPlanet>(
+      context: navigator.currentState!.overlay!.context,
+      builder: (context) => _DormantPlanetDialog(english: en),
+    );
+    if (values == null) return;
+    await edit({
+      'planet': values.index,
+      'effects': <int>[],
+      'enabled': true,
+      'owner': 2,
+      'campaign': true,
+      'force_open': true,
+      'campaign_type': 1,
+      'campaign_race': 2,
+      'open_regions': false,
+      'initialize_regions': false,
+      'defense_source': -1,
+      'defense_level': 20,
+      'defense_hours': 48,
+      'defense_count': 38,
+      'campaign_count': 20,
+      'dormant': true,
+      'position': {'x': values.x, 'y': values.y},
+    });
+  }
+
   Future<void> edit(Json target) async {
     final context = navigator.currentState!.overlay!.context;
     final result = await showGeneralDialog<Json>(
@@ -1922,6 +1949,11 @@ class _CpvAppState extends State<CpvApp>
             onPressed: working ? null : addPlanet,
             icon: const Icon(Icons.add, size: 18),
             label: Text(t('添加星球', 'Add planet')),
+          ),
+          OutlinedButton.icon(
+            onPressed: working ? null : addDormantPlanet,
+            icon: const Icon(Icons.public_off, size: 18),
+            label: Text(t('休眠星', 'Dormant')),
           ),
         ],
       ),
@@ -3479,6 +3511,100 @@ class _CpvAppState extends State<CpvApp>
   }
 }
 
+class _DormantPlanet {
+  const _DormantPlanet(this.index, this.x, this.y);
+
+  final int index;
+  final double x;
+  final double y;
+}
+
+class _DormantPlanetDialog extends StatefulWidget {
+  const _DormantPlanetDialog({required this.english});
+
+  final bool english;
+
+  @override
+  State<_DormantPlanetDialog> createState() => _DormantPlanetDialogState();
+}
+
+class _DormantPlanetDialogState extends State<_DormantPlanetDialog> {
+  final index = TextEditingController();
+  final x = TextEditingController(text: '0');
+  final y = TextEditingController(text: '0');
+  String? error;
+
+  String t(String zh, String en) => widget.english ? en : zh;
+
+  @override
+  void dispose() {
+    index.dispose();
+    x.dispose();
+    y.dispose();
+    super.dispose();
+  }
+
+  void submit() {
+    final number = int.tryParse(index.text.trim());
+    final dx = double.tryParse(x.text.trim());
+    final dy = double.tryParse(y.text.trim());
+    if (number == null || number < 0 || number > 10000) {
+      setState(() => error = t('星球编号需为 0–10000', 'Planet index must be 0-10000'));
+      return;
+    }
+    if (dx == null || dy == null || dx.abs() > 2 || dy.abs() > 2) {
+      setState(() => error = t('坐标需在 -2 到 2 之间', 'Position must stay within -2..2'));
+      return;
+    }
+    Navigator.pop(context, _DormantPlanet(number, dx, dy));
+  }
+
+  Widget field(TextEditingController controller, String label) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: TextField(
+      controller: controller,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      decoration: InputDecoration(labelText: label),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(t('添加休眠星', 'Add dormant planet')),
+    content: SizedBox(
+      width: 340,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          field(index, t('星球编号', 'Planet index')),
+          Row(
+            children: [
+              Expanded(child: field(x, 'X')),
+              const SizedBox(width: 10),
+              Expanded(child: field(y, 'Y')),
+            ],
+          ),
+          if (error != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(t('取消', 'Cancel')),
+      ),
+      FilledButton(onPressed: submit, child: Text(t('添加', 'Add'))),
+    ],
+  );
+}
+
 class _HiddenCodeDialog extends StatefulWidget {
   const _HiddenCodeDialog({required this.english});
 
@@ -4591,10 +4717,11 @@ class _SpecialPageState extends State<_SpecialPage> {
           final permits = catalog?['permits'] ?? 0;
           final categories = (catalog?['categories'] as Map?)?.length ?? 0;
           final written = inventory?['added'] ?? 0;
+          final warbonds = (health?['progression'] as Map?)?['warbonds'] ?? 0;
           return Text(
             t(
-              '物品目录：$permits 条战备许可 / $categories 个类别；最近一次库存写入 $written 项',
-              'Catalog: $permits stratagem permits in $categories categories; last inventory write $written rows',
+              '物品目录：$permits 条战备许可 / $categories 个类别；最近一次库存写入 $written 项；战团条目 $warbonds 条',
+              'Catalog: $permits stratagem permits in $categories categories; last inventory write $written rows; $warbonds warbond entries',
             ),
           );
         },

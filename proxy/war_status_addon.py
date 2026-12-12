@@ -18,6 +18,8 @@ STATUS = re.compile(r"^/api/WarSeason/[0-9]+/Status$")
 WAR_INFO = re.compile(r"^/api/WarSeason/[0-9]+/WarInfo$")
 INVENTORY = "/api/Progression/inventory"
 ITEM_CATALOG = "/api/Progression/items"
+PROGRESSION = "/api/Progression"
+SEASON_PASS = "/api/SeasonPass"
 ARMORY_ENDPOINTS = {INVENTORY.lower(): "inventory", ITEM_CATALOG.lower(): "item_catalog"}
 PREVIEW_CATEGORIES = frozenset((0, 2, 3, 4, 5, 7, 8, 9, 23))
 WEAPON_TEMPLATES = {0x7DE53646: 0xE673DCC8, 0x7349AF9A: 0x7C816371, 0xC9F609BA: 0xA7977F98}
@@ -109,7 +111,7 @@ def progression_ids(rows):
 
 
 def rewrite_inventory(document, plan, weapon_ids=(), item_ids=None, attachment_ids=None,
-                      stratagem_ids=()):
+                      stratagem_ids=(), warbond_items=()):
     """Apply local unlock rows to the inventory response without changing requests."""
     def uint(value):
         return type(value) is int and 0 <= value <= 0xFFFFFFFF
@@ -159,25 +161,19 @@ def rewrite_inventory(document, plan, weapon_ids=(), item_ids=None, attachment_i
             return document
         swaps.setdefault(row["weapon"], {})[row["from"]] = row["to"]
     result_items = list(items)
-    index = {row["mixId"]: position for position, row in enumerate(result_items)}
+    owned = {row["mixId"] for row in result_items}
 
     def grant(mix_id):
-        """Mark a row owned even when the inventory already lists it as locked.
+        """Add a missing owned row; existing rows stay exactly as the game sent them.
 
-        The game returns a row for every catalogued item, so a locked item is
-        present with ``isDiscovered: false``; skipping existing ids would never
-        unlock anything.
+        Real inventories only list owned items and every row carries
+        ``isDiscovered: false``; rewriting existing rows to true makes the client
+        drop the attachment buttons for every weapon.
         """
-        position = index.get(mix_id)
-        if position is None:
-            index[mix_id] = len(result_items)
-            result_items.append({"mixId": mix_id, "amount": 1, "isDiscovered": True})
+        if mix_id in owned:
             return
-        row = result_items[position]
-        amount = row.get("amount") if type(row.get("amount")) is int else 0
-        if row.get("isDiscovered") is True and amount >= 1:
-            return
-        result_items[position] = {**row, "amount": max(amount, 1), "isDiscovered": True}
+        owned.add(mix_id)
+        result_items.append({"mixId": mix_id, "amount": 1, "isDiscovered": False})
 
     for row in added:
         grant(row["mixId"])
@@ -187,13 +183,15 @@ def rewrite_inventory(document, plan, weapon_ids=(), item_ids=None, attachment_i
     if unlock_all:
         bulk.extend((weapon_ids, item_ids.get("1", ())))
     if unlock_stratagems:
-        # Every released stratagem is granted: catalogued licences plus the
-        # stratagem ids that the item catalogue does not list as a licence.
-        bulk.append(tuple(item_ids.get("11", ())) + tuple(stratagem_ids))
+        # Every released stratagem is granted: catalogued licences, the ids the
+        # item catalogue reports, and every warbond entry the game published.
+        bulk.append(tuple(item_ids.get("11", ())) + tuple(stratagem_ids)
+                    + tuple(warbond_items))
     if unlock_everything:
         bulk.extend((weapon_ids, tuple(item_ids.get("11", ())) + tuple(stratagem_ids)))
         bulk.extend(ids for category, ids in item_ids.items() if category not in ("2", "11"))
         bulk.extend(attachment_ids.values())
+        bulk.append(tuple(warbond_items))
     if 2 in categories:
         bulk.extend(attachment_ids.values())
     else:
@@ -562,7 +560,21 @@ def normalize_targets(plan):
                 raise ValueError('防守战役需要开启战役、超级地球归属和明确的敌人阵营')
             if defense['defense_source'] < 0 or defense['defense_source'] == planet:
                 raise ValueError('请选择另一颗敌方星球作为进攻来源')
-        result.append(dict(planet=planet, effects=list(dict.fromkeys(effects)), owner=owner, campaign=campaign, force_open=force_open, campaign_type=campaign_type, campaign_race=campaign_race,open_regions=open_regions,initialize_regions=initialize_regions,campaign_count=campaign_count, **defense))
+        dormant = raw.get('dormant', False)
+        if type(dormant) is not bool:
+            raise ValueError('休眠星开关必须为布尔值')
+        position = None
+        if dormant:
+            raw_position = raw.get('position')
+            if not isinstance(raw_position, dict):
+                raise ValueError('休眠星需要坐标')
+            position = {}
+            for axis in ('x', 'y'):
+                value = raw_position.get(axis)
+                if type(value) not in (int, float) or not -2 <= value <= 2:
+                    raise ValueError('休眠星坐标无效')
+                position[axis] = float(value)
+        result.append(dict(planet=planet, effects=list(dict.fromkeys(effects)), owner=owner, campaign=campaign, force_open=force_open, campaign_type=campaign_type, campaign_race=campaign_race,open_regions=open_regions,initialize_regions=initialize_regions,campaign_count=campaign_count, dormant=dormant, position=position, **defense))
     return result
 
 
@@ -728,6 +740,25 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
     known_planets = {p["index"] for p in planets if isinstance(p, dict) and type(p.get("index")) is int}
     additions = []
     targets = normalize_targets(plan)
+    # Dormant planets: the star map only draws a node when planetStatus carries
+    # it, so the node has to exist before effects and campaigns are validated.
+    dormant_nodes = []
+    for target in targets:
+        if not target["dormant"] or target["planet"] in known_planets:
+            continue
+        position = target["position"]
+        dormant_nodes.append({
+            "index": target["planet"],
+            "owner": target["owner"] or 2,
+            "health": 1000000,
+            "regenPerSecond": 4.1666665,
+            "players": 0,
+            "position": {"x": position["x"], "y": position["y"]},
+        })
+        known_planets.add(target["planet"])
+    if dormant_nodes:
+        planets = planets + dormant_nodes
+        document["planetStatus"] = planets
     if recovery is not None:
         missing = [t['planet'] for t in targets if t['planet'] not in known_planets]
         if missing:
@@ -933,6 +964,9 @@ class WarStatusAddon:
         self.armory_item_ids = {}
         self.armory_stratagems = set()
         self.armory_attachment_ids = {}
+        self.warbond_items = set()
+        self.progression = {"responses": 0, "status": "waiting", "http_status": 0,
+                            "added": 0, "warbonds": 0}
         self.inventory = {"responses": 0, "status": "waiting", "http_status": 0, "added": 0}
         self.item_catalog = {**self.inventory, "missing_templates": 0}
         self.token = ""
@@ -1226,7 +1260,8 @@ class WarStatusAddon:
         path = request.path.split('?', 1)[0]
         if request.method == 'GET' and request.pretty_host.lower() == HOST and (
                 STATUS.fullmatch(path) or path == "/api/WarSeason/GalacticWarEffects"
-                or path.lower().removesuffix('/') in ARMORY_ENDPOINTS):
+                or path.lower().removesuffix('/') in ARMORY_ENDPOINTS
+                or path == SEASON_PASS or path.removesuffix('/') == PROGRESSION):
             # Request a full response for the public catalogs and locally previewed inventory.
             for name in ('if-none-match', 'if-modified-since'):
                 request.headers.pop(name, None)
@@ -1404,6 +1439,65 @@ class WarStatusAddon:
             return None, "invalid_plan"
         return plan, None
 
+    def capture_season_pass(self, response):
+        """Remember every warbond entry the game published, for the progression rewrite."""
+        try:
+            raw = response.content
+            if raw is None or len(raw) > MAX_BODY:
+                return
+            document = json.loads(raw)
+        except (ValueError, TypeError):
+            return
+        rows = document if isinstance(document, list) else document.get("seasonPasses") or document.get("items") or []
+        if not isinstance(rows, list):
+            return
+        found = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            for value in row.get("itemIds") or ():
+                if item_id(value):
+                    found.add(value)
+        if not found:
+            return
+        self.warbond_items |= found
+        self.progression["warbonds"] = len(self.warbond_items)
+        self.snapshot("warbond-items.json", {"updated": time.time(),
+                                             "itemIds": sorted(self.warbond_items)})
+
+    def apply_progression(self, response):
+        """Claim every warbond entry: the armory reads ownership from this list."""
+        plan, status = self.read_preview_plan()
+        if plan is None or not plan["enabled"]:
+            return status or "disabled"
+        if not (plan.get("unlockAllStratagems") or plan.get("unlockEverything")):
+            return "disabled"
+        if not self.warbond_items:
+            return "no_warbonds"
+        try:
+            raw = response.content
+            if raw is None or len(raw) > MAX_BODY:
+                return "unsupported_response"
+            document = json.loads(raw)
+        except (ValueError, TypeError):
+            return "unsupported_response"
+        if not isinstance(document, dict):
+            return "unsupported_response"
+        claimed = document.get("purchasedSeasonPassItems")
+        if not isinstance(claimed, list):
+            return "unsupported_response"
+        have = {value for value in claimed if item_id(value)}
+        missing = sorted(self.warbond_items - have)
+        if not missing:
+            return "unchanged"
+        document["purchasedSeasonPassItems"] = list(claimed) + missing
+        response.content = json.dumps(document, separators=(",", ":")).encode("utf-8")
+        for name in ("etag", "last-modified", "content-md5", "digest"):
+            response.headers.pop(name, None)
+        response.headers["cache-control"] = "no-store"
+        self.progression["added"] = len(missing)
+        return "applied"
+
     def preview_armory(self, response, endpoint, report):
         plan, status = self.read_preview_plan()
         if plan is None and status == "invalid_plan":
@@ -1439,7 +1533,7 @@ class WarStatusAddon:
             else:
                 changed = rewrite_inventory(original, plan, self.armory_weapons,
                                             self.armory_item_ids, self.armory_attachment_ids,
-                                            self.armory_stratagems)
+                                            self.armory_stratagems, tuple(self.warbond_items))
                 added = len(changed["items"]) - len(original["items"]) if changed is not original else 0
         except (ValueError, TypeError):
             return "unsupported_response"
@@ -1463,6 +1557,15 @@ class WarStatusAddon:
             return
         path = request.path.split("?", 1)[0]
         endpoint = ARMORY_ENDPOINTS.get(path.lower().removesuffix('/'))
+        if path == SEASON_PASS and response.status_code == 200:
+            self.capture_season_pass(response)
+            return
+        if path.removesuffix('/') == PROGRESSION and response.status_code == 200:
+            self.progression["responses"] += 1
+            self.progression["http_status"] = int(response.status_code)
+            self.progression["status"] = self.apply_progression(response)
+            self.health(self.last_message)
+            return
         if endpoint:
             report = self.item_catalog if endpoint == "item_catalog" else self.inventory
             report.update(responses=report["responses"] + 1, http_status=response.status_code, added=0)
