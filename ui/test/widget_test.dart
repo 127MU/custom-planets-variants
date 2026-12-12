@@ -252,6 +252,31 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('auto-open uses one icon in both states', (tester) async {
+    tester.view.physicalSize = const Size(1280, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final core = FakeCore();
+    await tester.pumpWidget(
+      CpvApp(core: core, initial: core.initial, nativeWindow: false),
+    );
+    await tester.pumpAndSettle();
+    final chip = find.widgetWithText(FilterChip, '自动开放');
+    for (final enabled in [false, true, false]) {
+      final current = tester.widget<FilterChip>(chip);
+      expect(current.showCheckmark, isFalse);
+      expect(current.selected, enabled);
+      expect((current.avatar as Icon).icon,
+          enabled ? Icons.check_rounded : Icons.auto_mode);
+      if (enabled || core.settings['openDormantPlanets'] == null) {
+        await tester.tap(chip);
+        await tester.pumpAndSettle();
+      }
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('legacy card images do not change planet cards', (tester) async {
     tester.view.physicalSize = const Size(900, 650);
     tester.view.devicePixelRatio = 1;

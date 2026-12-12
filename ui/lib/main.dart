@@ -12,6 +12,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'expressive_theme.dart';
 import 'interaction_motion.dart';
+import 'startup_view.dart';
 import 'settings_workspace.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -78,7 +79,9 @@ String stateFingerprint(Json value) {
 
 Future<void> main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Diagnostics.initialize(
+  final elapsed = Stopwatch()..start();
+  runApp(const StartupView());
+  final diagnostics = Diagnostics.initialize(
     detailed:
         arguments.contains('--diagnostic') ||
         Platform.environment['CPV_DIAGNOSTICS'] == '1',
@@ -113,10 +116,17 @@ Future<void> main(List<String> arguments) async {
       },
     );
   }
+  await diagnostics;
+  await WidgetsBinding.instance.endOfFrame;
+  Diagnostics.record('startup_view', {'ms':elapsed.elapsedMilliseconds});
   try {
     final core = await CpvCore.start();
+    Diagnostics.record('core_started', {'ms':elapsed.elapsedMilliseconds});
     final data = Map<String, dynamic>.from(await core.call('bootstrap'));
     runApp(CpvApp(core: core, initial: data));
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      Diagnostics.record('workspace_frame',{'ms':elapsed.elapsedMilliseconds});
+    });
   } catch (e) {
     Diagnostics.record('startup_failed', {'error': e.toString()}, force: true);
     await Diagnostics.flush();
@@ -198,7 +208,7 @@ class _CpvAppState extends State<CpvApp>
   UpdateInfo? latestUpdate;
   bool updateFailed = false;
   String query = '';
-  Timer? timer, saveTimer;
+  Timer? timer, saveTimer, startupVideo, startupUpdate, startupCatalog;
   Timer? appearanceTimer;
   bool windowMinimized = false, gameRunning = false, checkingGame = false;
   Future<void>? closing;
@@ -298,10 +308,14 @@ class _CpvAppState extends State<CpvApp>
     if (settings['material'] == 'liquid') settings['material'] = 'frosted';
     final initialVideo = settings['backgroundVideo'];
     final initialImage = settings['backgroundImage'];
+    final initialRevision = backgroundRevision;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || initialRevision != backgroundRevision) return;
       if (initialVideo is String) {
-        unawaited(loadVideo(initialVideo, revision: backgroundRevision));
+        startupVideo = Timer(const Duration(milliseconds: 350), () {
+          if (!mounted || closing != null || initialRevision != backgroundRevision || loadingBackground) return;
+          unawaited(loadVideo(initialVideo, revision: initialRevision));
+        });
       } else if (initialImage is String) {
         unawaited(loadBackground(initialImage));
       }
@@ -318,8 +332,13 @@ class _CpvAppState extends State<CpvApp>
     });
     if (widget.nativeWindow) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        checkForUpdates(automatic: true);
-        refreshPlanets();
+        if (!mounted) return;
+        startupUpdate = Timer(const Duration(milliseconds: 850), () {
+          if (mounted && closing == null) checkForUpdates(automatic: true);
+        });
+        startupCatalog = Timer(const Duration(milliseconds: 1450), () {
+          if (mounted && closing == null) refreshPlanets();
+        });
       });
     }
   }
@@ -371,6 +390,9 @@ class _CpvAppState extends State<CpvApp>
 
   @override
   void dispose() {
+    startupVideo?.cancel();
+    startupUpdate?.cancel();
+    startupCatalog?.cancel();
     planSearch.dispose();
     timer?.cancel();
     appearanceTimer?.cancel();
@@ -768,8 +790,10 @@ class _CpvAppState extends State<CpvApp>
         if (!isWallpaperVideo(path) || !await File(path).exists()) {
           throw const FormatException();
         }
+        if (!mounted || operation != backgroundRevision) return;
         candidate = WinVideoPlayerController.file(File(path));
         await candidate.initialize();
+        if (!mounted || operation != backgroundRevision) return;
         if (!candidate.value.isInitialized || candidate.value.size.isEmpty) {
           throw const FormatException();
         }
@@ -1556,12 +1580,20 @@ class _CpvAppState extends State<CpvApp>
                                   crossAxisAlignment:
                                       CrossAxisAlignment.stretch,
                                   children: [
-                                    SizedBox(
-                                      width: expandedSidebar ? 232 : 76,
-                                      child: sidebar(
-                                        expandedSidebar,
-                                        canToggle: wide,
+                                    TweenAnimationBuilder<double>(
+                                      tween:Tween(end:expandedSidebar?232.0:76.0),
+                                      duration:MediaQuery.disableAnimationsOf(context)||!wide?Duration.zero:const Duration(milliseconds:200),
+                                      curve:Curves.easeOutCubic,
+                                      builder:(context,width,child)=>SizedBox(
+                                        width:width,
+                                        child:ClipRect(child:OverflowBox(
+                                          alignment:Alignment.centerLeft,
+                                          minWidth:expandedSidebar?232:76,
+                                          maxWidth:expandedSidebar?232:76,
+                                          child:child,
+                                        )),
                                       ),
+                                      child:sidebar(expandedSidebar,canToggle:wide),
                                     ),
                                     SizedBox(width: wide ? 24 : 12),
                                     Expanded(
@@ -2136,10 +2168,16 @@ class _CpvAppState extends State<CpvApp>
                           'Give every dormant planet a node and a campaign',
                         ),
                         child: FilterChip(
+                          showCheckmark: false,
                           selected: settings['openDormantPlanets'] == true,
                           onSelected: (value) =>
                               setting({'openDormantPlanets': value}),
-                          avatar: const Icon(Icons.auto_mode, size: 16),
+                          avatar: Icon(
+                            settings['openDormantPlanets'] == true
+                                ? Icons.check_rounded
+                                : Icons.auto_mode,
+                            size: 16,
+                          ),
                           label: Text(t('自动开放', 'Auto-open')),
                         ),
                       ),
@@ -3127,9 +3165,11 @@ class _CpvAppState extends State<CpvApp>
                               t('蓝', 'Blue'),
                             ][i],
                           ),
+                          showCheckmark: false,
                           avatar: CircleAvatar(
-                            backgroundColor: ExpressiveTheme.seeds[i],
-                            radius: 8,
+                            backgroundColor: presetIndex == i ? appTheme.colorScheme.onSecondaryContainer : Colors.transparent,
+                            radius: 10,
+                            child: CircleAvatar(backgroundColor: ExpressiveTheme.seeds[i], radius: 8),
                           ),
                           selected: presetIndex == i,
                           onSelected: (_) => setting({'accent': i}),
@@ -4694,6 +4734,10 @@ class _SpecialPageState extends State<_SpecialPage> {
   List<Json> logs = const [];
   int coinMode = 0;
   bool busy = false, loaded = false, logBusy = false;
+  bool unlimited = false;
+  bool stopRequested = false;
+  int repeatCount = 1;
+  int sent = 0;
   bool rewardBadges = true;
   Json? weapon;
   Json? last;
@@ -4724,6 +4768,7 @@ class _SpecialPageState extends State<_SpecialPage> {
 
   @override
   void dispose() {
+    stopRequested = true;
     for (final controller in [coinCount, coinGap, factor, green, orange, pink, search]) {
       controller.dispose();
     }
@@ -4760,10 +4805,36 @@ class _SpecialPageState extends State<_SpecialPage> {
   }
 
   Future<void> run(String action, Json params) async {
+    final total = unlimited ? -1 : repeatCount;
+    stopRequested = false;
+    sent = 0;
     setState(() {
       busy = true;
       message = '';
     });
+    var failed = false;
+    while (!stopRequested && (total < 0 || sent < total) && sent < 100000) {
+      failed = !await runOnce(action, params);
+      sent++;
+      if (mounted) setState(() => sent);
+      if (failed) break;
+      if (stopRequested || (total >= 0 && sent >= total)) break;
+      final gap = intOf(coinGap, 2).clamp(0, 60);
+      await Future<void>.delayed(Duration(milliseconds: 300 + gap * 100));
+    }
+    if (!mounted) return;
+    setState(() {
+      busy = false;
+      message = [
+        message,
+        if (unlimited || repeatCount > 1)
+          t('共执行 $sent 次', 'Ran $sent times'),
+        if (stopRequested) t('已停止', 'Stopped'),
+      ].where((part) => part.isNotEmpty).join(' · ');
+    });
+  }
+
+  Future<bool> runOnce(String action, Json params) async {
     try {
       var reply = Json.from(
         await widget.core.call('special', {'action': action, 'params': params}),
@@ -4778,15 +4849,16 @@ class _SpecialPageState extends State<_SpecialPage> {
           break;
         }
       }
-      if (!mounted) return;
+      if (!mounted) return true;
       setState(() {
         last = reply;
         message = (reply['message'] ?? '').toString();
       });
+      return reply['ok'] != false;
     } catch (error) {
       if (mounted) setState(() => message = Diagnostics.safe(error.toString()));
+      return false;
     } finally {
-      if (mounted) setState(() => busy = false);
       await refreshLog();
     }
   }
@@ -5081,11 +5153,13 @@ class _SpecialPageState extends State<_SpecialPage> {
         width: double.infinity,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Theme.of(context).dividerColor),
+          color: Theme.of(context).colorScheme.surface.withValues(alpha:.7),
+          border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
         ),
         child: logs.isEmpty
             ? Center(child: Text(t('还没有日志', 'No entries yet')))
-            : ListView.builder(
+            : ListView.separated(
+                separatorBuilder: (_, _) => const Divider(height:16),
                 reverse: true,
                 padding: const EdgeInsets.all(8),
                 itemCount: logs.length,
@@ -5133,8 +5207,73 @@ class _SpecialPageState extends State<_SpecialPage> {
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Row(
+              children: [
+                const Icon(Icons.repeat, size: 20),
+                const SizedBox(width: 10),
+                Text(
+                  t('刷取次数', 'Repeat count'),
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (final value in [1, 10, 100])
+                  ChoiceChip(
+                    label: Text('$value'),
+                    selected: !unlimited && repeatCount == value,
+                    onSelected: busy
+                        ? null
+                        : (_) => setState(() {
+                            repeatCount = value;
+                            unlimited = false;
+                          }),
+                  ),
+                ChoiceChip(
+                  label: Text(t('无限', 'Unlimited')),
+                  selected: unlimited,
+                  onSelected: busy
+                      ? null
+                      : (_) => setState(() => unlimited = true),
+                ),
+                if (busy)
+                  OutlinedButton.icon(
+                    onPressed: () => setState(() => stopRequested = true),
+                    icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                    label: Text(t('停止', 'Stop')),
+                  ),
+                Text(t('已执行 $sent 次', 'Ran $sent times')),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              t(
+                '只在「发送进度」「隔空结算」「武器经验」三处生效；无限模式会一直循环，直到点停止。',
+                'Applies to send progress, remote settlement and weapon XP; unlimited keeps looping until stopped.',
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 14),
+      widget.surface(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children:[const Icon(Icons.info_outline,size:20), const SizedBox(width:10), Text(t('会话状态','Session status'),style:Theme.of(context).textTheme.titleMedium)]),
+            const SizedBox(height:12),
             statusCard(),
-            const Divider(height: 28),
+          ],
+        ),
+      ),
+      const SizedBox(height:14),
+      widget.surface(
+        Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             Text(t('发送进度', 'Send progress'), style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
             coinCard(),
@@ -5146,10 +5285,17 @@ class _SpecialPageState extends State<_SpecialPage> {
             Text(t('武器经验', 'Weapon XP'), style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
             if (loaded) weaponList() else const LinearProgressIndicator(),
-            const Divider(height: 28),
-            logCard(),
-            const SizedBox(height: 12),
-            resultCard(),
+            if(message.isNotEmpty||last?['result']!=null)...[
+              const Divider(height:28),
+              resultCard(),
+            ],
+          ],
+        ),
+      ),
+      const SizedBox(height:14),
+      widget.surface(
+        Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          logCard(),
           ],
         ),
       ),

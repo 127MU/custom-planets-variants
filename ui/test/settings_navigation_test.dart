@@ -71,6 +71,10 @@ void main() {
     await tester.tap(find.text('软件设置').first);
     await tester.pumpAndSettle();
     expect(find.text('颜色模式'), findsOneWidget);
+    for (final label in ['紫', '绿', '棕', '蓝']) {
+      final chip = find.widgetWithText(ChoiceChip, label);
+      expect(tester.widget<ChoiceChip>(chip).showCheckmark, isFalse);
+    }
     expect(find.text('配色风格'), findsNothing);
     await tester.tap(find.text('更多配色设置'));
     await tester.pumpAndSettle();

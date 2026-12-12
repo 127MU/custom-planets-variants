@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'diagnostics.dart';
+import 'package:flutter/foundation.dart' show compute;
 
 /// Private JSON-lines channel. No HTTP control listener or shared auth token.
 abstract class CpvApi {
@@ -9,14 +10,29 @@ abstract class CpvApi {
   Future<void> close();
 }
 
+Map<String, dynamic>? _decodeReply(String line) {
+  try {
+    final decoded = jsonDecode(line);
+    return decoded is Map<String, dynamic> ? decoded : null;
+  } on FormatException {
+    return null;
+  }
+}
+
+Future<Map<String, dynamic>?> decodeCoreReply(String line) async {
+  if (line.length < 65536) return _decodeReply(line);
+  return compute(_decodeReply, line, debugLabel: 'CPV catalog decode');
+}
+
 class CpvCore implements CpvApi {
   CpvCore(this._process) {
     _process.stdout
         .transform(utf8.decoder)
         .transform(const LineSplitter())
-        .listen((line) {
+        .asyncMap(decodeCoreReply)
+        .listen((response) {
+          if (response == null) return;
           try {
-            final response = jsonDecode(line) as Map<String, dynamic>;
             final c = _pending.remove(response['id']);
             if (response.containsKey('error')) {
               c?.completeError(Exception(response['error']));

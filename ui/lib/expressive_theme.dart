@@ -3,6 +3,19 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+Widget controlFeedback(BuildContext context, Set<WidgetState> states, Widget? child) {
+  if (child == null) return const SizedBox.shrink();
+  if (MediaQuery.disableAnimationsOf(context) || states.contains(WidgetState.disabled)) return child;
+  final pressed=states.contains(WidgetState.pressed);
+  final active=states.contains(WidgetState.hovered)||states.contains(WidgetState.focused);
+  return AnimatedScale(
+    duration:Duration(milliseconds:pressed?75:160),
+    curve:Curves.easeOutCubic,
+    scale:pressed?.96:active?1.015:1,
+    child:child,
+  );
+}
+
 abstract final class ExpressiveTheme {
   static const panelRadius = 28.0;
   static const controlRadius = 16.0;
@@ -132,16 +145,20 @@ abstract final class ExpressiveTheme {
           vertical: 16,
         ),
       ),
+      splashFactory: InkRipple.splashFactory,
+      textButtonTheme: const TextButtonThemeData(style:ButtonStyle(foregroundBuilder:controlFeedback)),
+      elevatedButtonTheme:const ElevatedButtonThemeData(style:ButtonStyle(foregroundBuilder:controlFeedback)),
+      iconButtonTheme: const IconButtonThemeData(style:ButtonStyle(foregroundBuilder:controlFeedback)),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           minimumSize: const Size(48, 48),
           textStyle: base.textTheme.labelLarge?.copyWith(
             fontWeight: FontWeight.w700,
           ),
-        ),
+        ).copyWith(foregroundBuilder:controlFeedback),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+        style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)).copyWith(foregroundBuilder:controlFeedback),
       ),
       chipTheme: base.chipTheme.copyWith(
         shape: const StadiumBorder(),
