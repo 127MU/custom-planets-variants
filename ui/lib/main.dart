@@ -31,6 +31,8 @@ import 'version.dart';
 import 'wallpaper_library.dart';
 import 'theme_preferences.dart';
 
+part 'effect_directory.dart';
+
 typedef Json = Map<String, dynamic>;
 int stablePlanColumns(double width, int? previous) {
   const thresholds = [420.0, 660.0, 900.0];
@@ -1581,19 +1583,37 @@ class _CpvAppState extends State<CpvApp>
                                       CrossAxisAlignment.stretch,
                                   children: [
                                     TweenAnimationBuilder<double>(
-                                      tween:Tween(end:expandedSidebar?232.0:76.0),
-                                      duration:MediaQuery.disableAnimationsOf(context)||!wide?Duration.zero:const Duration(milliseconds:200),
-                                      curve:Curves.easeOutCubic,
-                                      builder:(context,width,child)=>SizedBox(
-                                        width:width,
-                                        child:ClipRect(child:OverflowBox(
-                                          alignment:Alignment.centerLeft,
-                                          minWidth:expandedSidebar?232:76,
-                                          maxWidth:expandedSidebar?232:76,
-                                          child:child,
-                                        )),
+                                      tween: Tween(
+                                        end: expandedSidebar ? 232.0 : 76.0,
                                       ),
-                                      child:sidebar(expandedSidebar,canToggle:wide),
+                                      duration:
+                                          MediaQuery.disableAnimationsOf(
+                                                context,
+                                              ) ||
+                                              !wide
+                                          ? Duration.zero
+                                          : const Duration(milliseconds: 200),
+                                      curve: Curves.easeOutCubic,
+                                      builder: (context, width, child) =>
+                                          SizedBox(
+                                            width: width,
+                                            child: ClipRect(
+                                              child: OverflowBox(
+                                                alignment: Alignment.centerLeft,
+                                                minWidth: expandedSidebar
+                                                    ? 232
+                                                    : 76,
+                                                maxWidth: expandedSidebar
+                                                    ? 232
+                                                    : 76,
+                                                child: child,
+                                              ),
+                                            ),
+                                          ),
+                                      child: sidebar(
+                                        expandedSidebar,
+                                        canToggle: wide,
+                                      ),
                                     ),
                                     SizedBox(width: wide ? 24 : 12),
                                     Expanded(
@@ -2480,25 +2500,12 @@ class _CpvAppState extends State<CpvApp>
     );
   }
 
-  Widget catalogPage() => EffectLibrary(
+  Widget catalogPage() => EffectDirectory(
     effects: effects,
-    en: en,
-    selected: const {},
-    onToggle: null,
-    header: heading(
-      t('效果列表', 'Effect library'),
-      t(
-        '按类型查找；中英文名称和 ID 都能搜索。',
-        'Search by type, Chinese or English name, or ID.',
-      ),
-      [
-        OutlinedButton.icon(
-          onPressed: refreshingEffects ? null : refreshEffects,
-          icon: const Icon(Icons.sync, size: 18),
-          label: Text(t('更新效果目录', 'Refresh effects')),
-        ),
-      ],
-    ),
+    english: en,
+    refreshing: refreshingEffects,
+    onRefresh: refreshEffects,
+    surface: (child) => glass(child, padding: const EdgeInsets.all(14)),
   );
 
   Future<void> refreshEffects() async {
@@ -2509,7 +2516,11 @@ class _CpvAppState extends State<CpvApp>
       if (!mounted) return;
       final known = effects.map((row) => row['id']).toSet();
       final added = rows.where((row) => !known.contains(row['id'])).length;
-      if (rows.isNotEmpty) setState(() => effects = rows);
+      if (rows.isEmpty) {
+        note(t('没有读到效果，已保留原目录。', 'No effects found. Kept the current library.'));
+        return;
+      }
+      setState(() => effects = rows);
       note(
         t(
           '效果目录已更新：新增 $added 条，共 ${rows.length} 条',
@@ -3843,7 +3854,9 @@ class _HiddenCodeDialogState extends State<_HiddenCodeDialog> {
     content: TextField(
       controller: controller,
       autofocus: true,
-      obscureText: true,
+      obscureText: false,
+      autocorrect: false,
+      enableSuggestions: false,
       decoration: InputDecoration(labelText: t('输入口令', 'Enter code')),
       onSubmitted: submit,
     ),
@@ -4432,6 +4445,35 @@ class _InventoryPageState extends State<_InventoryPage> {
     super.dispose();
   }
 
+  Widget armoryHeading(IconData icon, String label) {
+    final theme = Theme.of(context);
+    return Row(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.secondaryContainer,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(
+            icon,
+            size: 19,
+            color: theme.colorScheme.onSecondaryContainer,
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(
+            label,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListView(
     padding: const EdgeInsets.only(bottom: 20),
@@ -4449,6 +4491,11 @@ class _InventoryPageState extends State<_InventoryPage> {
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            armoryHeading(
+              Icons.inventory_2_outlined,
+              t('军械库状态', 'Armory status'),
+            ),
+            const SizedBox(height: 8),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(
@@ -4475,11 +4522,19 @@ class _InventoryPageState extends State<_InventoryPage> {
             Text(inventoryStatus()),
             if (enabled && widget.proxyState['ready'] == true)
               Text(itemCatalogStatus()),
+          ],
+        ),
+      ),
+      const SizedBox(height: 14),
+      widget.surface(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            armoryHeading(Icons.category_outlined, t('物品分类', 'Categories')),
+            const SizedBox(height: 12),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: Text(
-                t('解锁军械库全部内容', 'Unlock everything in the armory'),
-              ),
+              title: Text(t('解锁军械库全部内容', 'Unlock everything in the armory')),
               subtitle: Text(
                 t(
                   '物品目录中的全部类别、全部武器、全部配件和全部战备许可一次性解锁。',
@@ -4592,7 +4647,16 @@ class _InventoryPageState extends State<_InventoryPage> {
                 ),
               ],
             ),
-            const SizedBox(height: 16),
+          ],
+        ),
+      ),
+      const SizedBox(height: 14),
+      widget.surface(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            armoryHeading(Icons.view_list_outlined, t('物品列表', 'Items')),
+            const SizedBox(height: 12),
             Row(
               children: [
                 Expanded(
@@ -4622,7 +4686,16 @@ class _InventoryPageState extends State<_InventoryPage> {
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(selectedWeapons(add.text)),
               ),
-            const SizedBox(height: 16),
+          ],
+        ),
+      ),
+      const SizedBox(height: 14),
+      widget.surface(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            armoryHeading(Icons.extension_outlined, t('配件', 'Attachments')),
+            const SizedBox(height: 12),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -4677,6 +4750,7 @@ class _InventoryPageState extends State<_InventoryPage> {
                 ),
               ],
             ),
+            const Divider(height: 28),
             Wrap(
               spacing: 10,
               runSpacing: 8,

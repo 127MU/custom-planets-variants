@@ -89,6 +89,86 @@ class DelayedCertificateCore extends FakeCore {
 }
 
 void main() {
+  test('bundled effects have bilingual descriptions', () {
+    final catalog = jsonDecode(
+      File('../assets/war_catalog.json').readAsStringSync(),
+    );
+    final patches =
+        jsonDecode(File('../assets/effect_overrides.json').readAsStringSync())
+            as Json;
+    final rows = <String, Json>{
+      for (final row in catalog['effects']) row['id'].toString(): row as Json,
+    };
+    patches.forEach((id, patch) {
+      rows[id] = {...?rows[id], ...patch as Json};
+    });
+    for (final entry in rows.entries) {
+      final row = entry.value;
+      final details = row['stratagemDetails'];
+      for (final text in [
+        details?['zh'] ?? row['description'],
+        details?['en'] ?? row['englishDescription'],
+      ]) {
+        expect(
+          text is String && text.trim().isNotEmpty,
+          isTrue,
+          reason: entry.key,
+        );
+      }
+    }
+  });
+
+  testWidgets('effect directory searches and resizes', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 850));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final rows = jsonDecode(
+      File('../assets/war_catalog.json').readAsStringSync(),
+    )['effects'];
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    Widget page() => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(fontFamily: 'Microsoft YaHei UI'),
+      home: Scaffold(
+        body: Padding(
+          padding: const EdgeInsets.all(20),
+          child: EffectDirectory(
+            effects: rows.cast<Json>(),
+            english: false,
+            refreshing: false,
+            onRefresh: () async {},
+            surface: (child) => Card(
+              child: Padding(padding: const EdgeInsets.all(12), child: child),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('previews/effect-directory.png'),
+    );
+    final field = find.byType(TextField);
+    await tester.enterText(field, '#1431');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('effect-1431')), findsOneWidget);
+    expect(find.byKey(const ValueKey('effect-1346')), findsNothing);
+    await tester.binding.setSurfaceSize(const Size(540, 700));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('effect-1431')));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('复制编号'), findsOneWidget);
+    Navigator.of(tester.element(find.byTooltip('复制编号'))).pop();
+    await tester.pumpAndSettle();
+    await tester.enterText(field, 'zzz-no-results');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重置'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+  });
+
   testWidgets('color picker synchronizes HEX, RGB and transparency', (
     tester,
   ) async {
@@ -267,8 +347,10 @@ void main() {
       final current = tester.widget<FilterChip>(chip);
       expect(current.showCheckmark, isFalse);
       expect(current.selected, enabled);
-      expect((current.avatar as Icon).icon,
-          enabled ? Icons.check_rounded : Icons.auto_mode);
+      expect(
+        (current.avatar as Icon).icon,
+        enabled ? Icons.check_rounded : Icons.auto_mode,
+      );
       if (enabled || core.settings['openDormantPlanets'] == null) {
         await tester.tap(chip);
         await tester.pumpAndSettle();
