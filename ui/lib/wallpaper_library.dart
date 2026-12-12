@@ -141,6 +141,24 @@ class _WallpaperLibraryState extends State<WallpaperLibrary> {
     findWallpaperVideos,
   );
   String search = '';
+  String? folderPath;
+  final searchField = TextEditingController();
+
+  void scan(String? folder) {
+    setState(() {
+      folderPath = folder;
+      results = folder == null
+          ? wallpaperRoots().then(findWallpaperVideos)
+          : findWallpaperVideos([folder]);
+    });
+  }
+
+  @override
+  void dispose() {
+    searchField.dispose();
+    super.dispose();
+  }
+
   String t(String zh, String en) => widget.english ? en : zh;
 
   @override
@@ -159,9 +177,20 @@ class _WallpaperLibraryState extends State<WallpaperLibrary> {
             ),
             const SizedBox(height: 12),
             TextField(
+              controller: searchField,
               decoration: InputDecoration(
                 prefixIcon: const Icon(Icons.search),
-                hintText: t('搜索壁纸标题', 'Search titles'),
+                hintText: t('搜索壁纸标题或文件名', 'Search titles or filenames'),
+                suffixIcon: search.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: t('清空搜索', 'Clear search'),
+                        icon: const Icon(Icons.close),
+                        onPressed: () => setState(() {
+                          searchField.clear();
+                          search = '';
+                        }),
+                      ),
               ),
               onChanged: (value) =>
                   setState(() => search = value.trim().toLowerCase()),
@@ -174,10 +203,26 @@ class _WallpaperLibraryState extends State<WallpaperLibrary> {
                   if (snapshot.connectionState != ConnectionState.done) {
                     return const Center(child: CircularProgressIndicator());
                   }
+                  if (snapshot.hasError) {
+                    return Center(
+                      child: Text(
+                        t(
+                          '扫描失败，请检查目录权限后刷新。',
+                          'Scan failed. Check folder permissions and refresh.',
+                        ),
+                      ),
+                    );
+                  }
                   final rows = snapshot.data ?? [];
                   final matches = rows
                       .where(
-                        (entry) => entry.title.toLowerCase().contains(search),
+                        (entry) =>
+                            entry.title.toLowerCase().contains(search) ||
+                            entry.path
+                                .split('/')
+                                .last
+                                .toLowerCase()
+                                .contains(search),
                       )
                       .toList();
                   if (matches.isEmpty) {
@@ -225,11 +270,23 @@ class _WallpaperLibraryState extends State<WallpaperLibrary> {
             OverflowBar(
               alignment: MainAxisAlignment.end,
               children: [
+                if (folderPath != null)
+                  TextButton(
+                    onPressed: () => scan(null),
+                    child: Text(t('自动查找', 'Auto-detect')),
+                  ),
+                IconButton(
+                  tooltip: t('重新扫描', 'Rescan'),
+                  onPressed: () => scan(folderPath),
+                  icon: const Icon(Icons.refresh),
+                ),
                 TextButton(
                   onPressed: () async {
                     final folder = await getDirectoryPath();
                     if (mounted && folder != null) {
-                      setState(() => results = findWallpaperVideos([folder]));
+                      searchField.clear();
+                      search = '';
+                      scan(folder);
                     }
                   },
                   child: Text(t('选择目录', 'Choose folder')),

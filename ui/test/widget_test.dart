@@ -1,3 +1,5 @@
+import 'package:cpv/planet_atlas.dart';
+import 'dart:convert';
 import 'dart:async';
 import 'package:cpv/main.dart';
 import 'package:cpv/updates.dart';
@@ -60,6 +62,11 @@ class FakeCore implements CpvApi {
       case 'inventory_preview':
         if (args.isNotEmpty) inventory = args;
         return inventory;
+      case 'restore_backup':
+        targets = [
+          {'planet': 64, 'effects': <int>[], 'enabled': false},
+        ];
+        return targets;
       case 'save_target':
         targets = [args['target']];
         return targets;
@@ -151,6 +158,98 @@ void main() {
     expect(matches(row, '1431'), isTrue);
     expect(matches(row, 'bugs_acid'), isTrue);
     expect(matches(row, 'other'), isFalse);
+  });
+
+  testWidgets('plan search supports both languages, IDs and reset', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 650);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final core = FakeCore()
+      ..targets = [
+        {'planet': 64, 'effects': <int>[], 'enabled': true},
+        {'planet': 65, 'effects': <int>[], 'enabled': false},
+      ];
+    await tester.pumpWidget(
+      CpvApp(core: core, initial: core.initial, nativeWindow: false),
+    );
+    await tester.pumpAndSettle();
+    final search = find.byKey(const ValueKey('plan-search'));
+    for (final query in ['生化', 'cyberstan', '#64']) {
+      await tester.enterText(search, query);
+      await tester.pumpAndSettle();
+      expect(find.text('生化斯坦'), findsOneWidget);
+      expect(find.text('已暂停'), findsNothing);
+    }
+    await tester.enterText(search, '65');
+    await tester.pumpAndSettle();
+    expect(find.text('已暂停'), findsOneWidget);
+    await tester.tap(find.text('已启用  1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('没有匹配的方案，查看全部'));
+    await tester.pumpAndSettle();
+    expect(find.text('已暂停'), findsOneWidget);
+    expect(find.text('生化斯坦'), findsOneWidget);
+    expect(core.targets.length, 2);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('settings selection survives resizing', (tester) async {
+    tester.view.physicalSize = const Size(740, 710);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final core = FakeCore();
+    await tester.pumpWidget(
+      CpvApp(core: core, initial: core.initial, nativeWindow: false),
+    );
+    await tester.tap(find.byIcon(Icons.tune_rounded));
+    await tester.pumpAndSettle();
+    final menu = find.byKey(const ValueKey('settings-menu'));
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('诊断与日志'));
+    await tester.pumpAndSettle();
+    for (final width in [1280.0, 740.0]) {
+      tester.view.physicalSize = Size(width, 710);
+      await tester.pumpAndSettle();
+      expect(menu, width == 740 ? findsOneWidget : findsNothing);
+      expect(find.text('运行诊断'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('restore requires confirmation and clears filters', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final core = FakeCore()
+      ..targets = [
+        {'planet': 65, 'effects': <int>[], 'enabled': true},
+      ];
+    await tester.pumpWidget(
+      CpvApp(core: core, initial: core.initial, nativeWindow: false),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('plan-search')), '65');
+    await tester.tap(find.text('已启用  1'));
+    await tester.pumpAndSettle();
+    for (final choice in ['取消', '确认']) {
+      await tester.tap(find.byTooltip('恢复上一版方案'));
+      await tester.pumpAndSettle();
+      expect(core.targets.single['planet'], 65);
+      await tester.tap(find.text(choice));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('生化斯坦'), findsOneWidget);
+    expect(find.text('已暂停'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('legacy card images do not change planet cards', (tester) async {
@@ -313,6 +412,12 @@ void main() {
       await tester.tap(find.byType(Checkbox).last);
       await tester.pumpAndSettle();
       expect(tester.widget<Checkbox>(find.byType(Checkbox).last).value, isTrue);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('继续编辑'));
+      await tester.pumpAndSettle();
+      expect(core.targets, isEmpty);
+      expect(tester.widget<Checkbox>(find.byType(Checkbox).last).value, isTrue);
       await tester.tap(find.text('保存方案'));
       await tester.pumpAndSettle();
       expect(core.targets.single['effects'], [1431]);
@@ -362,6 +467,324 @@ void main() {
     expect(saved?['effects'], [1129, 1143]);
     await tester.pumpWidget(const SizedBox());
   });
+  test(
+    'public atlas backup retains timestamp, owner and effect identifiers',
+    () {
+      final rows = decodeAtlas({
+        'fetchedAt': '2026-12-12T08:10:00Z',
+        'planets': [
+          {
+            'index': 7,
+            'name': 'ZEA RUGOSIA',
+            'position': {'x': .2, 'y': .3},
+            'currentOwner': 'Humans',
+            'players': 22,
+            'activeEffects': [1400, 1401],
+          },
+          {'index': 8, 'name': 'Incomplete'},
+        ],
+      }, backup: true);
+      expect(rows.single['snapshot'], isNotNull);
+      expect(rows.single['players'], 22);
+      expect(rows.single['currentOwner'], 'Humans');
+      expect(rows.single['activeEffects'], [1400, 1401]);
+      expect(
+        () => decodeAtlas({'planets': []}, backup: true),
+        throwsFormatException,
+      );
+    },
+  );
+  testWidgets('atlas refreshes once per open and falls back offline', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final catalog = ValueNotifier<List<Json>>([
+      {'id': 0, 'name': '超级地球'},
+    ]);
+    addTearDown(catalog.dispose);
+    int calls = 0;
+    for (final pass in [1, 2]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PlanetAtlas(
+              key: ValueKey(pass),
+              catalog: catalog,
+              targets: const [],
+              english: false,
+              name: (row) => row['name'],
+              fetch: () async {
+                calls++;
+                if (pass == 2) throw const SocketException('Offline');
+                return [
+                  {
+                    'index': 999,
+                    'name': 'Sample',
+                    'position': {'x': 0.3, 'y': 0.4},
+                    'sector': 'Test',
+                    'currentOwner': 'Humans',
+                    'players': 22,
+                    'activeEffects': [1400],
+                    'waypoints': [],
+                  },
+                ];
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('超级地球'), findsOneWidget);
+      expect(find.text('Sample'), pass == 1 ? findsOneWidget : findsNothing);
+      expect(find.textContaining(pass == 1 ? '已更新' : '离线星图'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Test');
+      await tester.pumpAndSettle();
+      if (pass == 1) {
+        await tester.tap(find.byTooltip('星球资料'));
+        await tester.pumpAndSettle();
+        expect(find.text('玩家人数 · 22'), findsOneWidget);
+        expect(find.text('#1400'), findsOneWidget);
+        await tester.tap(find.text('关闭'));
+        await tester.pumpAndSettle();
+      }
+      expect(calls, pass);
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('atlas selects planets and reopens dormant plans', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final core = FakeCore();
+    final snapshot = jsonDecode(
+      File('../assets/war_catalog.json').readAsStringSync(),
+    );
+    core.catalog['planets'] = snapshot['planets'];
+    core.targets = [
+      {
+        'planet': 999,
+        'enabled': true,
+        'effects': <int>[1431],
+        'dormant': true,
+        'position': {'x': 0.22, 'y': -0.6},
+      },
+    ];
+    await tester.pumpWidget(
+      CpvApp(core: core, initial: core.initial, nativeWindow: false),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('星图'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('atlas-surface')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('超级地球  ·  #0'), findsOneWidget);
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(Dialog),
+      matchesGoldenFile('previews/atlas.png'),
+    );
+    await tester.tap(find.byTooltip('星球资料'));
+    await tester.pumpAndSettle();
+    expect(find.text('补给线相邻星球'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, '#7');
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find
+          .descendant(of: find.byType(Dialog), matching: find.byType(ListTile))
+          .first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('星球资料'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(ActionChip),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining(' ·  #178'), findsOneWidget);
+    await tester.tap(find.byTooltip('生态资料库'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('未定位资料'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'MERIDIAN IIa');
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'MERIDIAN IIa'), findsOneWidget);
+    await tester.tap(find.text('按生态查找'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('沙漠'));
+    await tester.pumpAndSettle();
+    expect(find.text('沙漠'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, '#999');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('编辑方案'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 32  个效果'), findsOneWidget);
+    await tester.tap(find.byTooltip('预览修改'));
+    await tester.pumpAndSettle();
+    expect(find.text('暂无修改'), findsOneWidget);
+    await tester.tap(find.text('返回编辑'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(core.targets.single['planet'], 999);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('plan templates preview, cancel, merge, replace and validate', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1050, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final core = FakeCore();
+    final target = {
+      'planet': 64,
+      'effects': <int>[1431, 1373],
+      'enabled': true,
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PlanetEditor(
+            target: target,
+            templates: [
+              {
+                'planet': 65,
+                'effects': [1431, 1346],
+              },
+              {
+                'planet': 66,
+                'effects': [1374],
+              },
+              {'planet': 67, 'effects': List.generate(33, (i) => 2000 + i)},
+            ],
+            effects: [
+              ...List<Json>.from(core.catalog['effects']),
+              {'id': 1374, 'name': '风暴 II'},
+            ],
+            planets: List<Json>.from(core.catalog['planets']),
+            en: false,
+          ),
+        ),
+      ),
+    );
+    Future<void> tap(Finder f) async {
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> choose(int id) async {
+      await tap(find.byTooltip('套用方案模板'));
+      await tap(find.text('#$id'));
+    }
+
+    await choose(66);
+    expect(find.text('存在多个风暴等级，请先调整天气。'), findsOneWidget);
+    await tap(find.text('取消').last);
+    await choose(67);
+    expect(find.text('合计超过 32 个效果，请调整选择。'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '应用到草稿'))
+          .onPressed,
+      isNull,
+    );
+    await tap(find.text('取消').last);
+    expect(find.text('未保存'), findsNothing);
+    await choose(65);
+    await tap(find.text('应用到草稿'));
+    expect(find.text('3 / 32  个效果'), findsOneWidget);
+    await choose(65);
+    await tap(find.text('替换效果'));
+    await tap(find.text('应用到草稿'));
+    expect(find.text('2 / 32  个效果'), findsOneWidget);
+    expect(target['effects'], [1431, 1373]);
+    expect(find.text('未保存'), findsOneWidget);
+  });
+  testWidgets('planet editor previews and persistent filters', (tester) async {
+    tester.view.physicalSize = const Size(780, 780);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final core = FakeCore();
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ExpressiveTheme.build(
+          ExpressiveTheme.seeds[1],
+          Brightness.light,
+          'tonalSpot',
+        ),
+        home: Scaffold(
+          body: PlanetEditor(
+            target: const {
+              'planet': 64,
+              'effects': <int>[1431],
+              'enabled': true,
+              'campaign': true,
+              'campaign_type': 3,
+            },
+            effects: List<Json>.from(core.catalog['effects']),
+            planets: List<Json>.from(core.catalog['planets']),
+            en: false,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> preview(String name) async {
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('previews/editor-$name.png'),
+      );
+    }
+
+    await preview('effects');
+    await tester.tap(find.byTooltip('快捷筛选'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('终结族变种'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Checkbox), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'caustic_strain');
+    await tester.pumpAndSettle();
+    expect(find.text('强酸变种'), findsOneWidget);
+    await tester.tap(find.byTooltip('快捷筛选'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全部效果'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '强酸');
+    for (final item in [('星球设置', 'operations'), ('天气', 'weather')]) {
+      await tester.tap(find.text(item.$1));
+      await tester.pumpAndSettle();
+      await preview(item.$2);
+    }
+    await tester.tap(find.text('效果'));
+    await tester.pumpAndSettle();
+    expect(find.text('强酸'), findsOneWidget);
+    expect(find.byType(Checkbox), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'unknown-search');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('没有匹配的效果，重置筛选'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Checkbox), findsNWidgets(2));
+    expect(tester.widget<Checkbox>(find.byType(Checkbox).first).value, isTrue);
+    expect(find.text('未保存'), findsNothing);
+  });
+
   testWidgets('weather preserves unrelated effects and only one storm', (
     tester,
   ) async {
@@ -615,5 +1038,4 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
-
 }

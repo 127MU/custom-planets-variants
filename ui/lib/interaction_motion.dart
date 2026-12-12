@@ -139,19 +139,38 @@ class _MotionCardState extends State<MotionCard> {
         onPointerDown: (_) => setState(() => pressed = true),
         onPointerUp: (_) => setState(() => pressed = false),
         onPointerCancel: (_) => setState(() => pressed = false),
-        child: AnimatedSlide(
-          duration: reduced ? Duration.zero : const Duration(milliseconds: 180),
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(
+            end: reduced
+                ? 0.0
+                : pressed
+                ? -1.0
+                : hovered
+                ? 1.0
+                : 0.0,
+          ),
+          duration: reduced
+              ? Duration.zero
+              : Duration(milliseconds: pressed ? 80 : 190),
           curve: Curves.easeOutCubic,
-          offset: !reduced && hovered && !pressed
-              ? const Offset(0, -.012)
-              : Offset.zero,
-          child: AnimatedScale(
-            duration: reduced
-                ? Duration.zero
-                : const Duration(milliseconds: 120),
-            curve: Curves.easeOutCubic,
-            scale: !reduced && pressed ? .985 : 1,
-            child: widget.child,
+          child: widget.child,
+          builder: (context, value, child) => Transform.translate(
+            transformHitTests: false,
+            offset: Offset(0, -2 * value),
+            child: DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(
+                  ExpressiveTheme.panelRadius,
+                ),
+                border: Border.all(
+                  color: Theme.of(context).colorScheme.primary.withValues(
+                    alpha: value.abs() * (value < 0 ? .55 : .30),
+                  ),
+                ),
+              ),
+              child: child,
+            ),
           ),
         ),
       ),
@@ -159,7 +178,7 @@ class _MotionCardState extends State<MotionCard> {
   }
 }
 
-/// Motion.Lab fade-in-up for newly selected settings sections.
+/// Keep the frosted surface opaque while its content settles.
 class MotionEntrance extends StatelessWidget {
   const MotionEntrance({super.key, required this.child});
   final Widget child;
@@ -169,13 +188,11 @@ class MotionEntrance extends StatelessWidget {
     if (MediaQuery.disableAnimationsOf(context)) return child;
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
-      duration: const Duration(milliseconds: 260),
+      duration: const Duration(milliseconds: 210),
       curve: Curves.easeOutCubic,
       child: child,
-      builder: (context, value, child) => Transform.translate(
-        offset: Offset(0, 10 * (1 - value)),
-        child: child,
-      ),
+      builder: (context, value, child) =>
+          Transform.translate(offset: Offset(8 * (1 - value), 0), child: child),
     );
   }
 }
@@ -351,10 +368,12 @@ class EditorDismissMotion extends StatefulWidget {
   const EditorDismissMotion({
     super.key,
     required this.enabled,
+    this.onDismissRequested,
     required this.builder,
   });
 
   final bool enabled;
+  final VoidCallback? onDismissRequested;
   final Widget Function(BuildContext, Widget Function(Widget)) builder;
 
   @override
@@ -374,6 +393,10 @@ class _EditorDismissMotionState extends State<EditorDismissMotion>
         !pointerCancelled &&
         (motion.value >= .28 && velocity > -500 ||
             motion.value * width >= 24 && velocity >= 700);
+    if (closing && widget.onDismissRequested != null) {
+      closing = false;
+      widget.onDismissRequested!();
+    }
     if (closing) setState(() {});
     final destination = closing ? 1.0 : 0.0;
     final releaseVelocity = pointerCancelled

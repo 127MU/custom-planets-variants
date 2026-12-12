@@ -329,7 +329,16 @@ impl Host {
     fn plan(&self, prepare: bool) -> Result<()> {
         write_json(
             &self.root().join("plan.json"),
-            &json!({"schema":2,"targets":if prepare {json!([])}else{self.targets.clone()},"health_path":self.root().join("health.json")}),
+            &json!({
+                "schema":2,
+                "targets":if prepare {json!([])}else{self.targets.clone()},
+                "options":{
+                    "openDormantPlanets":self.settings["openDormantPlanets"].as_bool().unwrap_or(false),
+                    "dormantOwner":self.settings["dormantOwner"].as_i64().unwrap_or(1),
+                    "dormantRace":self.settings["dormantRace"].as_i64().unwrap_or(3),
+                },
+                "health_path":self.root().join("health.json")
+            }),
         )
     }
     fn runtime(&self) -> Result<PathBuf> {
@@ -720,6 +729,13 @@ impl Host {
                         "runtime" => ensure!(value.is_string(), "Invalid runtime"),
                         "diagnostics" => ensure!(value.is_boolean(), "Invalid diagnostics switch"),
                         "specialUnlocked" => ensure!(value.is_boolean(), "Invalid hidden switch"),
+                        "openDormantPlanets" => ensure!(value.is_boolean(), "Invalid dormant switch"),
+                        "dormantOwner" => {
+                            integer(value, 0, 4)?;
+                        }
+                        "dormantRace" => {
+                            integer(value, 2, 4)?;
+                        }
                         "backgroundImage" | "backgroundVideo" | "backgroundVideoPreview" => ensure!(
                             value.is_null()
                                 || value.as_str().is_some_and(|path| path.len() <= 32768),
@@ -738,6 +754,11 @@ impl Host {
                 }
                 write_json(&self.profile.join("cpv-settings.json"), &next)?;
                 self.settings = next;
+                if self.child.is_some() && !self.preparing {
+                    // The proxy re-reads the plan every tick, so refreshed
+                    // options take effect without restarting the session.
+                    self.plan(false)?;
+                }
                 Ok(self.settings.clone())
             }
             "start" => self.start(false),

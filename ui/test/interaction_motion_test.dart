@@ -46,14 +46,13 @@ void main() {
         ),
       );
       await tester.pumpWidget(app(false));
+      final origin = tester.getCenter(find.text('Action'));
       final gesture = await tester.startGesture(
         tester.getCenter(find.text('Action')),
       );
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 150));
-      expect(
-        tester.widget<AnimatedScale>(find.byType(AnimatedScale)).scale,
-        .985,
-      );
+      expect(tester.getCenter(find.text('Action')), origin + const Offset(0, 2));
       await gesture.up();
       await tester.pumpAndSettle();
       expect(taps, 1);
@@ -62,7 +61,7 @@ void main() {
         tester.getCenter(find.text('Action')),
       );
       await tester.pump();
-      expect(tester.widget<AnimatedScale>(find.byType(AnimatedScale)).scale, 1);
+      expect(tester.getCenter(find.text('Action')), origin);
       await reducedGesture.up();
       await tester.pumpAndSettle();
       expect(taps, 2);

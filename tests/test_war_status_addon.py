@@ -824,6 +824,21 @@ class TestWarStatusAddon(unittest.TestCase):
             hook.process_response(again)
             self.assertEqual(hook.progression["status"], "unchanged")
 
+    def test_dormant_plan_opens_every_missing_node(self):
+        document = {"time": 1_700_000_000.0, "warId": 801, "layoutVersion": 1,
+                    "planetStatus": [{"index": 1, "owner": 1, "health": 100,
+                                      "players": 0, "regenPerSecond": 1,
+                                      "position": {"x": 0.1, "y": 0.2}}],
+                    "planetActiveEffects": [], "campaigns": [], "planetAttacks": [],
+                    "planetEvents": [], "jointOperations": []}
+        plan = {"schema": 2, "targets": [],
+                "options": {"openDormantPlanets": True, "dormantRace": 3}}
+        changed, count = addon.rewrite_status(document, plan, None, planet_ids={1, 9})
+        indexes = [row["index"] for row in changed["planetStatus"]]
+        self.assertIn(9, indexes)
+        self.assertTrue(any(row["planetIndex"] == 9 for row in changed["campaigns"]))
+        self.assertGreaterEqual(count, 1)
+
     def test_signature_is_stable_and_bound_to_body_and_bucket(self):
         stamp = 1_700_000_000_000_000
         first = addon.sign_request(stamp, b'{"a":1}')

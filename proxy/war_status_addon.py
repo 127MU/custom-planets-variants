@@ -43,6 +43,34 @@ def weapon_series(model):
     return match.groups() if match else ("", "")
 
 
+def inject_catalog_rows(rows, ids, category=11):
+    """Clone a real catalog row for ids the client catalog does not list yet.
+
+    The client only renders and equips items that exist in this response, so a
+    warbond entry whose row is missing never appears no matter what the
+    inventory or the progression list says.
+    """
+    if not isinstance(rows, list) or not ids:
+        return rows, 0
+    template = next((row for row in rows if isinstance(row, dict)
+                     and row.get("progressionCategory") == category
+                     and type(row.get("itemId")) is int and row.get("itemId")), None)
+    if template is None:
+        return rows, 0
+    have = {row.get("mixId") for row in rows if isinstance(row, dict)}
+    added = 0
+    for mix_id in sorted({value for value in ids if item_id(value)}):
+        if mix_id in have:
+            continue
+        row = dict(template)
+        row["itemId"] = mix_id
+        row["mixId"] = mix_id
+        rows.append(row)
+        have.add(mix_id)
+        added += 1
+    return rows, added
+
+
 def rewrite_weapon_catalog(document, plan, weapons):
     """Use only original live rows as templates for selected armory items."""
     manual = plan.get("items")
@@ -722,7 +750,7 @@ def enemy_for_plan(target, planet, campaigns, entries):
 
 def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None,
                    region_reference=None, defense_states=None,
-                   region_skips=None, recovery=None):
+                   region_skips=None, recovery=None, planet_ids=()):
     """Pure transformation; malformed/unknown schema must fail before mutation."""
     if not isinstance(document, dict):
         raise ValueError("战况响应不是对象，已保持原样")
@@ -740,6 +768,30 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
     known_planets = {p["index"] for p in planets if isinstance(p, dict) and type(p.get("index")) is int}
     additions = []
     targets = normalize_targets(plan)
+    # Dormant planets: everything the war definition knows but this status does
+    # not list has no star-map node and can never be entered. The plan can ask
+    # for all of them to be opened at once (positions are derived from the id).
+    options = plan.get("options") if isinstance(plan.get("options"), dict) else {}
+    if options.get("openDormantPlanets") is True:
+        owner = options.get("dormantOwner", 1)
+        race = options.get("dormantRace", 3)
+        known = {t["planet"] for t in targets}
+        listed = {p["index"] for p in planets
+                  if isinstance(p, dict) and type(p.get("index")) is int}
+        for index in sorted(planet_ids):
+            if index in known or index in listed:
+                continue
+            angle = (index * 2.399963) % 6.283185
+            radius = 0.45 + (index % 11) / 24.0
+            targets.append({
+                "planet": index, "effects": [], "owner": owner, "campaign": True,
+                "force_open": True, "campaign_type": 1, "campaign_race": race,
+                "open_regions": False, "initialize_regions": False,
+                "campaign_count": 20, "defense_source": -1, "defense_level": 20,
+                "defense_hours": 48, "defense_count": 38, "dormant": True,
+                "position": {"x": round(radius * __import__("math").cos(angle), 4),
+                             "y": round(radius * __import__("math").sin(angle), 4)},
+            })
     # Dormant planets: the star map only draws a node when planetStatus carries
     # it, so the node has to exist before effects and campaigns are validated.
     dormant_nodes = []
@@ -965,6 +1017,7 @@ class WarStatusAddon:
         self.armory_stratagems = set()
         self.armory_attachment_ids = {}
         self.warbond_items = set()
+        self.planet_ids = set()
         self.progression = {"responses": 0, "status": "waiting", "http_status": 0,
                             "added": 0, "warbonds": 0}
         self.inventory = {"responses": 0, "status": "waiting", "http_status": 0, "added": 0}
@@ -1526,7 +1579,11 @@ class WarStatusAddon:
                         "categories": {key: len(value) for key, value in items.items()},
                     })
                 changed_rows, report["missing_templates"] = rewrite_weapon_catalog(rows, plan, self.armory_weapons)
-                if changed_rows is rows:
+                injected = 0
+                if plan.get("unlockAllStratagems") or plan.get("unlockEverything"):
+                    changed_rows, injected = inject_catalog_rows(changed_rows, self.warbond_items)
+                report["injected"] = injected
+                if changed_rows is rows and not injected:
                     return "missing_template" if report["missing_templates"] else "unchanged"
                 changed = {**original, "items": changed_rows} if isinstance(original, dict) else changed_rows
                 added = len(changed_rows) - len(rows)
@@ -1598,6 +1655,11 @@ class WarStatusAddon:
                     self.region_reference = document
                     self.region_reference_error = None
                     self.region_reference_retry.clear()
+                # Every planet the war definition knows, dormant or live.
+                infos = document.get('planetInfos')
+                if isinstance(infos, list):
+                    self.planet_ids = {row["index"] for row in infos
+                                       if isinstance(row, dict) and type(row.get("index")) is int}
                 fields=('planetIndex','regionIndex','settingsHash','maxHealth','regionSize','flags','damageMultiplier')
                 self.snapshot('planet-region-definitions.json',{'war_id':int(path.split('/')[3]),'regions':[
                     {k:r[k] for k in fields if type(r.get(k)) in (int,float)} for r in regions if isinstance(r,dict)],'updated':time.time()})
@@ -1632,7 +1694,8 @@ class WarStatusAddon:
             recovery = {}
             changed, count = rewrite_status(
                 document, self.plan, self.allowed, self.campaign_ids, self.effect_types,
-                self.region_reference, self.defense_states, region_skips, recovery)
+                self.region_reference, self.defense_states, region_skips, recovery,
+                self.planet_ids)
             if region_skips:
                 skipped = dict(region_skips)
                 region_error = '；'.join('星球 #'+str(pid)+'：'+reason for pid, reason in sorted(skipped.items()))

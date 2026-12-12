@@ -12,6 +12,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'expressive_theme.dart';
 import 'interaction_motion.dart';
+import 'settings_workspace.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:window_manager/window_manager.dart';
@@ -22,6 +23,9 @@ import 'updates.dart';
 import 'core.dart';
 import 'diagnostics.dart';
 import 'planet_catalog.dart';
+import 'planet_atlas.dart';
+import 'catalog_reference.dart';
+import 'plan_templates.dart';
 import 'version.dart';
 import 'wallpaper_library.dart';
 import 'theme_preferences.dart';
@@ -183,6 +187,7 @@ class _CpvAppState extends State<CpvApp>
   List<Json> get planets => planetCatalog.value;
   late final String currentVersion;
   int page = 0;
+  double pageDirection = 1;
   int? planColumns;
   bool? wideLayout;
   int settingsCategory = 0;
@@ -366,6 +371,7 @@ class _CpvAppState extends State<CpvApp>
 
   @override
   void dispose() {
+    planSearch.dispose();
     timer?.cancel();
     appearanceTimer?.cancel();
     saveTimer?.cancel();
@@ -435,14 +441,19 @@ class _CpvAppState extends State<CpvApp>
     } catch (_) {}
   }
 
+  int actionRevision = 0;
+
   Future<void> poll() async {
     if (polling || working || closing != null) return;
+    final revision = actionRevision;
     polling = true;
     try {
       final next = Json.from(await widget.core.call('state'));
+      if (!mounted || revision != actionRevision) return;
       if (next['catalogUpdated'] != state['catalogUpdated'] ||
           next['planetsUpdated'] != state['planetsUpdated']) {
         final catalog = await widget.core.call('catalog');
+        if (!mounted || revision != actionRevision) return;
         if (mounted) {
           setState(() {
             effects = rows(catalog['effects']);
@@ -454,7 +465,7 @@ class _CpvAppState extends State<CpvApp>
         setState(() => state = next);
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && revision == actionRevision) {
         setState(() => state = {'status': e.toString(), 'active': false});
       }
     } finally {
@@ -491,6 +502,7 @@ class _CpvAppState extends State<CpvApp>
 
   Future<dynamic> action(String method, [Json args = const {}]) async {
     if (working) return null;
+    actionRevision++;
     setState(() => working = true);
     try {
       final result = await widget.core.call(method, args);
@@ -505,8 +517,15 @@ class _CpvAppState extends State<CpvApp>
   }
 
   Future<void> pollAfterAction() async {
-    final next = Json.from(await widget.core.call('state'));
-    if (mounted) setState(() => state = next);
+    try {
+      final next = Json.from(await widget.core.call('state'));
+      if (mounted) setState(() => state = next);
+    } catch (error) {
+      // The command already succeeded. The next heartbeat retries the read.
+      Diagnostics.record('state_refresh_failed', {
+        'type': error.runtimeType.toString(),
+      });
+    }
   }
 
   Future<void> setting(Json change) async {
@@ -1145,9 +1164,42 @@ class _CpvAppState extends State<CpvApp>
         const XTypeGroup(label: 'JSON', extensions: ['json']),
       ],
     );
-    if (file == null) return;
-    final result = await action('import', {'path': file.path});
-    if (result is List && mounted) setState(() => targets = rows(result));
+    if (file == null || !mounted) return;
+    if (targets.isNotEmpty &&
+        !await confirm(
+          t('替换全部方案？', 'Replace all plans?'),
+          t(
+            '导入「${file.name}」将替换当前 ${targets.length} 个方案。需要长期保留时，请先导出。',
+            'Importing “${file.name}” replaces all ${targets.length} plans. Export first to keep a permanent copy.',
+          ),
+        )) {
+      return;
+    }
+    if (mounted) await replacePlans('import', {'path': file.path});
+  }
+
+  Future<void> restorePlans() async {
+    if (!await confirm(
+      t('恢复上一版方案？', 'Restore previous plans?'),
+      t(
+        '将全部方案恢复到上次保存前的状态。仅保留一份自动备份。没有备份时，当前方案保持不变。',
+        'Restore all plans to the state before the last save. Only one backup is kept. Without a backup nothing changes.',
+      ),
+    )) {
+      return;
+    }
+    if (mounted) await replacePlans('restore_backup', {});
+  }
+
+  Future<void> replacePlans(String method, Json args) async {
+    final result = await action(method, args);
+    if (result is! List || !mounted) return;
+    setState(() {
+      targets = rows(result);
+      planSearch.clear();
+      enabledPlansOnly = false;
+    });
+    note(t('当前共 ${targets.length} 个方案', '${targets.length} plans loaded'));
   }
 
   Future<void> exportPlans() async {
@@ -1167,36 +1219,58 @@ class _CpvAppState extends State<CpvApp>
     return p.isEmpty ? '#$id' : recordName(p.first, en);
   }
 
+  Future<void> openAtlas() async {
+    final choice = await showDialog<int>(
+      context: navigator.currentState!.overlay!.context,
+      builder: (_) => PlanetAtlas(
+        fetch: widget.nativeWindow ? fetchAtlas : null,
+        effectNames: {for (final row in effects) row['id'] as int: recordName(row, en)},
+        catalog: planetCatalog,
+        targets: targets,
+        english: en,
+        name: (row) => recordName(row, en),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == -1) {
+      await addDormantPlanet();
+    } else {
+      await openPlanet(choice);
+    }
+  }
+
   Future<void> addPlanet() async {
     final p = await showDialog<Json>(
       context: navigator.currentState!.overlay!.context,
       builder: (context) =>
           PlanetPicker(planets: planets, live: planetCatalog, en: en),
     );
-    if (p != null) {
-      final existing = targets.where((e) => e['planet'] == p['id']);
-      await edit(
-        existing.isNotEmpty
-            ? existing.first
-            : {
-                'planet': p['id'],
-                'effects': <int>[],
-                'enabled': true,
-                'owner': 0,
-                'campaign': false,
-                'force_open': false,
-                'campaign_type': 0,
-                'campaign_race': 0,
-                'open_regions': false,
-                'initialize_regions': false,
-                'defense_source': -1,
-                'defense_level': 20,
-                'defense_hours': 48,
-                'defense_count': 38,
-                'campaign_count': 20,
-              },
-      );
-    }
+    if (p != null && mounted) await openPlanet(p['id'] as int);
+  }
+
+  Future<void> openPlanet(int id) async {
+    final existing = targets.where((e) => e['planet'] == id);
+    await edit(
+      existing.isNotEmpty
+          ? existing.first
+          : {
+              'planet': id,
+              'effects': <int>[],
+              'enabled': true,
+              'owner': 0,
+              'campaign': false,
+              'force_open': false,
+              'campaign_type': 0,
+              'campaign_race': 0,
+              'open_regions': false,
+              'initialize_regions': false,
+              'defense_source': -1,
+              'defense_level': 20,
+              'defense_hours': 48,
+              'defense_count': 38,
+              'campaign_count': 20,
+            },
+    );
   }
 
   Future<void> addDormantPlanet() async {
@@ -1204,7 +1278,11 @@ class _CpvAppState extends State<CpvApp>
       context: navigator.currentState!.overlay!.context,
       builder: (context) => _DormantPlanetDialog(english: en),
     );
-    if (values == null) return;
+    if (values == null || !mounted) return;
+    if (targets.any((target) => target['planet'] == values.index)) {
+      await openPlanet(values.index);
+      return;
+    }
     await edit({
       'planet': values.index,
       'effects': <int>[],
@@ -1232,7 +1310,8 @@ class _CpvAppState extends State<CpvApp>
       context: context,
       barrierDismissible: false,
       barrierLabel: 'Editor',
-      transitionDuration: MediaQuery.disableAnimationsOf(context)
+      transitionDuration:
+          settings['animations'] == false || MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
           : const Duration(milliseconds: 260),
       pageBuilder: (context, a, b) => Align(
@@ -1250,6 +1329,7 @@ class _CpvAppState extends State<CpvApp>
                           (settings['opacity'] as num? ?? .76).toDouble())
                       .clamp(.2, 1),
               target: target,
+              templates: targets,
               effects: effects,
               planets: planets,
               en: en,
@@ -1265,7 +1345,7 @@ class _CpvAppState extends State<CpvApp>
       ),
       transitionBuilder: (context, a, b, child) => SlideTransition(
         position: Tween(
-          begin: const Offset(.12, 0),
+          begin: const Offset(1, 0),
           end: Offset.zero,
         ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(a),
         child: child,
@@ -1505,24 +1585,30 @@ class _CpvAppState extends State<CpvApp>
                                                       )
                                                   ? Duration.zero
                                                   : const Duration(
-                                                      milliseconds: 300,
+                                                      milliseconds: 230,
                                                     ),
                                               switchInCurve:
-                                                  Curves.easeOutCubic,
-                                              switchOutCurve:
-                                                  Curves.easeInCubic,
+                                                  Curves.easeOutQuart,
                                               transitionBuilder:
-                                                  (child, animation) =>
-                                                      SlideTransition(
-                                                        position: Tween<Offset>(
-                                                          begin: const Offset(
+                                                  (
+                                                    child,
+                                                    animation,
+                                                  ) => AnimatedBuilder(
+                                                    animation: animation,
+                                                    child: child,
+                                                    builder: (context, child) =>
+                                                        Transform.translate(
+                                                          offset: Offset(
                                                             0,
-                                                            .02,
+                                                            pageDirection *
+                                                                16 *
+                                                                (1 -
+                                                                    animation
+                                                                        .value),
                                                           ),
-                                                          end: Offset.zero,
-                                                        ).animate(animation),
-                                                        child: child,
-                                                      ),
+                                                          child: child,
+                                                        ),
+                                                  ),
                                               child: KeyedSubtree(
                                                 key: ValueKey(page),
                                                 child: switch (page) {
@@ -1665,9 +1751,7 @@ class _CpvAppState extends State<CpvApp>
                               destinations[index];
                           final selected = index == page;
                           final shape = RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(
-                              selected ? 28 : 14,
-                            ),
+                            borderRadius: BorderRadius.circular(wide ? 14 : 22),
                           );
                           return Semantics(
                             selected: selected,
@@ -1695,7 +1779,8 @@ class _CpvAppState extends State<CpvApp>
                                     contentPadding: EdgeInsets.symmetric(
                                       horizontal: wide ? 12 : 0,
                                     ),
-                                    minTileHeight: 48,
+                                    minTileHeight: 46,
+                                    horizontalTitleGap: 12,
                                     minLeadingWidth: 22,
                                     title: wide
                                         ? Text(label)
@@ -1718,6 +1803,7 @@ class _CpvAppState extends State<CpvApp>
                                     onTap: () {
                                       if (page == index) return;
                                       setState(() {
+                                        pageDirection = index > page ? 1 : -1;
                                         page = index;
                                         query = '';
                                       });
@@ -1911,7 +1997,8 @@ class _CpvAppState extends State<CpvApp>
             );
             if (actions.isEmpty) return titleBlock;
             final toolbar = Wrap(spacing: 6, runSpacing: 6, children: actions);
-            if (bounds.maxWidth >= 550) {
+            final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1, 2);
+            if (bounds.maxWidth >= (actions.length >= 3 ? 720 : 550) * scale) {
               return Row(
                 children: [
                   Expanded(child: titleBlock),
@@ -1930,82 +2017,229 @@ class _CpvAppState extends State<CpvApp>
     );
   }
 
-  Widget plansPage() => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      heading(
-        t('星球方案', 'Planet plans'),
-        t(
-          '保存星球、作战与效果的组合。',
-          'Your planets, operations and effects — in one place.',
+  bool enabledPlansOnly = false;
+  final planSearch = TextEditingController();
+
+  Widget plansPage() {
+    final enabled = targets.where((item) => item['enabled'] == true).toList();
+    final needle = planSearch.text.trim().toLowerCase();
+    final matchingIds = {
+      if (needle.isNotEmpty)
+        for (final p in planets)
+          if ("${p['name']} ${p['englishName']}".toLowerCase().contains(needle))
+            p['id'],
+    };
+    final visible = (enabledPlansOnly ? enabled : targets)
+        .where(
+          (item) =>
+              needle.isEmpty ||
+              matchingIds.contains(item['planet']) ||
+              '#${item['planet']}'.contains(needle),
+        )
+        .toList();
+    void reset() => setState(() {
+      planSearch.clear();
+      enabledPlansOnly = false;
+    });
+    final colors = appTheme.colorScheme;
+    final search = TextField(
+      key: const ValueKey('plan-search'),
+      controller: planSearch,
+      onChanged: (_) => setState(() {}),
+      decoration: InputDecoration(
+        isDense: true,
+        filled: true,
+        fillColor: colors.surface.withValues(alpha: .82),
+        prefixIcon: const Icon(Icons.search_rounded, size: 20),
+        hintText: t('搜索星球名称或 ID', 'Planet name or ID'),
+        suffixIcon: planSearch.text.isEmpty
+            ? null
+            : IconButton(
+                tooltip: t('清空搜索', 'Clear search'),
+                icon: const Icon(Icons.close_rounded, size: 18),
+                onPressed: () => setState(planSearch.clear),
+              ),
+        border: OutlineInputBorder(
+          borderSide: BorderSide.none,
+          borderRadius: BorderRadius.circular(14),
         ),
-        [
-          OutlinedButton.icon(
-            onPressed: working ? null : importPlans,
-            icon: const Icon(Icons.file_download_outlined, size: 18),
-            label: Text(t('导入', 'Import')),
-          ),
-          FilledButton.icon(
-            onPressed: working ? null : addPlanet,
-            icon: const Icon(Icons.add, size: 18),
-            label: Text(t('添加星球', 'Add planet')),
-          ),
-          OutlinedButton.icon(
-            onPressed: working ? null : addDormantPlanet,
-            icon: const Icon(Icons.public_off, size: 18),
-            label: Text(t('休眠星', 'Dormant')),
-          ),
-        ],
       ),
-      const SizedBox(height: 22),
-      Row(
-        children: [
-          Text(
-            t('我的方案', 'My plans'),
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+    );
+    final filters = Wrap(
+      spacing: 6,
+      children: [
+        for (final active in [false, true])
+          ChoiceChip(
+            showCheckmark: false,
+            selected: enabledPlansOnly == active,
+            label: Text(
+              active
+                  ? t('已启用  ${enabled.length}', 'Enabled  ${enabled.length}')
+                  : t('全部  ${targets.length}', 'All  ${targets.length}'),
+            ),
+            onSelected: (_) => setState(() => enabledPlansOnly = active),
           ),
-          const SizedBox(width: 8),
-          Text('${targets.length}', style: TextStyle(color: accent)),
-          const Spacer(),
-          TextButton.icon(
-            onPressed: targets.isEmpty ? null : exportPlans,
-            icon: const Icon(Icons.ios_share, size: 17),
-            label: Text(t('导出方案', 'Export')),
-          ),
-        ],
-      ),
-      const SizedBox(height: 12),
-      Expanded(
-        child: targets.isEmpty
-            ? emptyPlans()
-            : LayoutBuilder(
-                builder: (context, c) {
-                  final columns = stablePlanColumns(c.maxWidth, planColumns);
-                  planColumns = columns;
-                  return GridView.builder(
-                    padding: const EdgeInsets.only(bottom: 16),
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: columns,
-                      mainAxisExtent: 224,
-                      crossAxisSpacing: settings['density'] == 'compact'
-                          ? 8
-                          : settings['density'] == 'comfortable'
-                          ? 20
-                          : 14,
-                      mainAxisSpacing: settings['density'] == 'compact'
-                          ? 8
-                          : settings['density'] == 'comfortable'
-                          ? 20
-                          : 14,
+      ],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        glass(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              LayoutBuilder(
+                builder: (context, bounds) {
+                  final title = Text(
+                    t('星球方案', 'Planet plans'),
+                    style: appTheme.textTheme.titleLarge?.copyWith(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
                     ),
-                    itemCount: targets.length,
-                    itemBuilder: (context, i) => planetCard(targets[i]),
+                  );
+                  final actions = Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: working ? null : openAtlas,
+                        icon: const Icon(Icons.map_outlined, size: 18),
+                        label: Text(t('星图', 'Map')),
+                      ),
+                      IconButton(
+                        tooltip: t('导入', 'Import'),
+                        onPressed: working ? null : importPlans,
+                        icon: const Icon(
+                          Icons.file_download_outlined,
+                          size: 20,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: t('导出全部方案', 'Export all plans'),
+                        onPressed: working || targets.isEmpty
+                            ? null
+                            : exportPlans,
+                        icon: const Icon(Icons.ios_share_rounded, size: 20),
+                      ),
+                      IconButton(
+                        tooltip: t('恢复上一版方案', 'Restore previous plans'),
+                        onPressed: working ? null : restorePlans,
+                        icon: const Icon(Icons.restore_rounded, size: 20),
+                      ),
+                      IconButton(
+                        tooltip: t('休眠星', 'Dormant'),
+                        onPressed: working ? null : addDormantPlanet,
+                        icon: const Icon(Icons.public_off, size: 20),
+                      ),
+                      Tooltip(
+                        message: t(
+                          '自动为所有休眠星生成节点与战役',
+                          'Give every dormant planet a node and a campaign',
+                        ),
+                        child: FilterChip(
+                          selected: settings['openDormantPlanets'] == true,
+                          onSelected: (value) =>
+                              setting({'openDormantPlanets': value}),
+                          avatar: const Icon(Icons.auto_mode, size: 16),
+                          label: Text(t('自动开放', 'Auto-open')),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.icon(
+                        onPressed: working ? null : addPlanet,
+                        icon: const Icon(Icons.add, size: 18),
+                        label: Text(t('添加星球', 'Add planet')),
+                      ),
+                    ],
+                  );
+                  if (bounds.maxWidth <
+                      660 * MediaQuery.textScalerOf(context).scale(1)) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [title, const SizedBox(height: 8), actions],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: title),
+                      actions,
+                    ],
                   );
                 },
               ),
-      ),
-    ],
-  );
+              if (targets.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                LayoutBuilder(
+                  builder: (context, bounds) {
+                    if (bounds.maxWidth <
+                        510 * MediaQuery.textScalerOf(context).scale(1)) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [search, const SizedBox(height: 8), filters],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(child: search),
+                        const SizedBox(width: 16),
+                        filters,
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+        ),
+        const SizedBox(height: 16),
+        Expanded(
+          child: targets.isEmpty
+              ? emptyPlans()
+              : visible.isEmpty
+              ? Center(
+                  child: TextButton.icon(
+                    icon: const Icon(Icons.filter_alt_off_outlined),
+                    label: Text(t('没有匹配的方案，查看全部', 'No matches · Show all')),
+                    onPressed: reset,
+                  ),
+                )
+              : LayoutBuilder(
+                  builder: (context, c) {
+                    final columns = stablePlanColumns(c.maxWidth, planColumns);
+                    planColumns = columns;
+                    return GridView.builder(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: columns,
+                        mainAxisExtent:
+                            236 +
+                            100 *
+                                (MediaQuery.textScalerOf(context).scale(1) - 1)
+                                    .clamp(0, 1),
+                        crossAxisSpacing: settings['density'] == 'compact'
+                            ? 8
+                            : settings['density'] == 'comfortable'
+                            ? 20
+                            : 14,
+                        mainAxisSpacing: settings['density'] == 'compact'
+                            ? 8
+                            : settings['density'] == 'comfortable'
+                            ? 20
+                            : 14,
+                      ),
+                      itemCount: visible.length,
+                      itemBuilder: (context, i) => KeyedSubtree(
+                        key: ValueKey(visible[i]['planet']),
+                        child: planetCard(visible[i]),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+
   Widget emptyPlans() => Center(
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 700),
@@ -2058,6 +2292,9 @@ class _CpvAppState extends State<CpvApp>
             _ => t('自定义作战', 'Custom operations'),
           }
         : t('沿用游戏作战', 'Current game operations');
+    final active = target['enabled'] == true;
+    final colors = appTheme.colorScheme;
+    final tone = active ? colors.primary : colors.onSurfaceVariant;
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -2066,16 +2303,39 @@ class _CpvAppState extends State<CpvApp>
             Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: appTheme.colorScheme.tertiaryContainer,
-                borderRadius: BorderRadius.circular(16),
+                color: tone.withValues(alpha: .11),
+                borderRadius: BorderRadius.circular(12),
               ),
               child: Icon(
-                Icons.public_rounded,
-                color: appTheme.colorScheme.onTertiaryContainer,
-                size: 22,
+                active
+                    ? Icons.public_rounded
+                    : Icons.pause_circle_outline_rounded,
+                color: tone,
+                size: 21,
               ),
             ),
-            const Spacer(),
+            const SizedBox(width: 8),
+            Expanded(
+              child: AnimatedSwitcher(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 140),
+                layoutBuilder: (current, previous) => Stack(
+                  alignment: Alignment.centerLeft,
+                  children: [...previous, ?current],
+                ),
+                child: Text(
+                  active ? t('已启用', 'Enabled') : t('已暂停', 'Paused'),
+                  key: ValueKey(active),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: appTheme.textTheme.labelMedium?.copyWith(
+                    color: tone,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
             Switch(
               value: target['enabled'] == true,
               onChanged: working
@@ -2120,6 +2380,10 @@ class _CpvAppState extends State<CpvApp>
           ),
         ),
         const Spacer(),
+        Divider(
+          height: 12,
+          color: colors.outlineVariant.withValues(alpha: .55),
+        ),
         Row(
           children: [
             Expanded(
@@ -2764,131 +3028,40 @@ class _CpvAppState extends State<CpvApp>
     );
   }
 
-  Widget settingsPage() => LayoutBuilder(
-    builder: (context, constraints) {
-      final categories = [
-        (t('语言与外观', 'Language & appearance'), Icons.palette_outlined),
-        (t('背景与视频', 'Background & video'), Icons.wallpaper_outlined),
-        (t('界面与动画', 'Interface & motion'), Icons.tune),
-        (t('主题方案', 'Theme presets'), Icons.bookmarks_outlined),
-        (t('诊断与日志', 'Diagnostics & logs'), Icons.monitor_heart_outlined),
-        (t('关于与更新', 'About & updates'), Icons.info_outline),
-      ];
-      Widget item(int index) {
-        final selected = settingsCategory == index;
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 4),
-          child: Material(
-            color: selected
-                ? appTheme.colorScheme.secondaryContainer
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(10),
-              onTap: () => setState(() => settingsCategory = index),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 13,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      categories[index].$2,
-                      size: 20,
-                      color: selected
-                          ? appTheme.colorScheme.onSecondaryContainer
-                          : appTheme.colorScheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 12),
-                    Text(
-                      categories[index].$1,
-                      style: TextStyle(
-                        color: selected
-                            ? appTheme.colorScheme.onSecondaryContainer
-                            : appTheme.colorScheme.onSurfaceVariant,
-                        fontWeight: selected
-                            ? FontWeight.w600
-                            : FontWeight.normal,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
-      }
-
-      final navigation = [for (var i = 0; i < categories.length; i++) item(i)];
-      if (constraints.maxWidth < 700) {
-        return Column(
-          children: [
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(children: navigation),
-            ),
-            const SizedBox(height: 12),
-            Expanded(
-              child: MotionEntrance(
-                key: ValueKey('settings-motion-$settingsCategory'),
-                child: settingsContents(),
-              ),
-            ),
-          ],
-        );
-      }
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(width: 210, child: ListView(children: navigation)),
-          const SizedBox(width: 24),
-          Expanded(
-            child: MotionEntrance(
-              key: ValueKey('settings-motion-$settingsCategory'),
-              child: settingsContents(),
-            ),
-          ),
-        ],
-      );
-    },
+  Widget settingsPage() => SettingsWorkspace(
+    english: en,
+    selected: settingsCategory,
+    onSelected: (index) => setState(() => settingsCategory = index),
+    child: MotionEntrance(
+      key: ValueKey('settings-motion-$settingsCategory'),
+      child: settingsContents(),
+    ),
   );
 
   Widget settingsContents() => ListView(
-    key: ValueKey('settings-category-$settingsCategory'),
+    key: PageStorageKey('settings-category-$settingsCategory'),
+    primary: false,
     padding: const EdgeInsets.only(bottom: 24),
     children: [
-      heading(
-        [
-          t('语言与外观', 'Language & appearance'),
-          t('背景与视频', 'Background & video'),
-          t('界面与动画', 'Interface & motion'),
-          t('主题方案', 'Theme presets'),
-          t('诊断与日志', 'Diagnostics & logs'),
-          t('关于与更新', 'About & updates'),
-        ][settingsCategory],
-        t(
-          '调整立即生效，并在下次启动时保留。',
-          'Changes apply immediately and persist across launches.',
-        ),
-        [],
-      ),
-      const SizedBox(height: 24),
       if (settingsCategory == 0 || settingsCategory == 1)
         glass(
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (settingsCategory == 0) ...[
-                Text(
-                  t('外观', 'Appearance'),
-                  style: const TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w600,
+                settingRow(
+                  t('语言', 'Language'),
+                  t('同时支持中英文名称搜索', 'Search names in either language'),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'zh', label: Text('中文')),
+                      ButtonSegment(value: 'en', label: Text('English')),
+                    ],
+                    selected: {en ? 'en' : 'zh'},
+                    onSelectionChanged: (v) => setting({'language': v.first}),
                   ),
                 ),
-                const SizedBox(height: 18),
+                const SizedBox(height: 10),
                 settingRow(
                   t('颜色模式', 'Color mode'),
                   t('浅色、深色或跟随系统', 'Light, dark or follow the system'),
@@ -3172,24 +3345,11 @@ class _CpvAppState extends State<CpvApp>
                   const Divider(height: 32),
                 ],
               ],
-              if (settingsCategory == 0)
-                settingRow(
-                  t('语言', 'Language'),
-                  t('同时支持中英文名称搜索', 'Search names in either language'),
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(value: 'zh', label: Text('中文')),
-                      ButtonSegment(value: 'en', label: Text('English')),
-                    ],
-                    selected: {en ? 'en' : 'zh'},
-                    onSelectionChanged: (v) => setting({'language': v.first}),
-                  ),
-                ),
             ],
           ),
         ),
       if (settingsCategory >= 1 && settingsCategory <= 3) ...[
-        const SizedBox(height: 18),
+        if (settingsCategory == 1) const SizedBox(height: 18),
         glass(
           ThemePreferences(
             section: settingsCategory,
@@ -3549,11 +3709,20 @@ class _DormantPlanetDialogState extends State<_DormantPlanetDialog> {
     final dx = double.tryParse(x.text.trim());
     final dy = double.tryParse(y.text.trim());
     if (number == null || number < 0 || number > 10000) {
-      setState(() => error = t('星球编号需为 0–10000', 'Planet index must be 0-10000'));
+      setState(
+        () => error = t('星球编号需为 0–10000', 'Planet index must be 0-10000'),
+      );
       return;
     }
-    if (dx == null || dy == null || dx.abs() > 2 || dy.abs() > 2) {
-      setState(() => error = t('坐标需在 -2 到 2 之间', 'Position must stay within -2..2'));
+    if (dx == null ||
+        dy == null ||
+        !dx.isFinite ||
+        !dy.isFinite ||
+        dx.abs() > 2 ||
+        dy.abs() > 2) {
+      setState(
+        () => error = t('坐标需在 -2 到 2 之间', 'Position must stay within -2..2'),
+      );
       return;
     }
     Navigator.pop(context, _DormantPlanet(number, dx, dy));
@@ -5148,12 +5317,54 @@ class EffectLibrary extends StatefulWidget {
 class _EffectLibraryState extends State<EffectLibrary> {
   String query = '', group = 'all';
   bool onlySelected = false;
+  int? preset;
+  final search = TextEditingController();
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
+  void resetFilters() {
+    search.clear();
+    setState(() {
+      preset = null;
+      query = '';
+      onlySelected = false;
+      group = 'all';
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final presets = widget.en
+        ? [
+            'Terminids',
+            'Automatons',
+            'Illuminate',
+            'General',
+            'Heavy surges',
+            'Global effects',
+            'Temporary stratagems',
+          ]
+        : ['终结族变种', '机器人变种', '光能者变种', '通用变种', '重甲激增类', '全局效果', '临时战备'];
     final rows = widget.effects
         .where(
           (e) =>
-              matches(e, query) &&
+              (matches(e, query) ||
+                  (variantKeywords[e['id']]?.contains(
+                        query.trim().toLowerCase(),
+                      ) ??
+                      false)) &&
+              (preset == null ||
+                  (preset == 5
+                      ? e['effectType'] == 94
+                      : preset == 6
+                      ? e['effectType'] == 32
+                      : variantGroups.any(
+                          (g) => g.$2 == preset && g.$3.contains(e['id']),
+                        ))) &&
               (group == 'all' || e['groupKey'] == group) &&
               (!onlySelected || widget.selected.contains(e['id'])),
         )
@@ -5166,17 +5377,32 @@ class _EffectLibraryState extends State<EffectLibrary> {
           const SizedBox(height: 20),
         ],
         TextField(
+          controller: search,
           onChanged: (v) => setState(() => query = v),
           decoration: InputDecoration(
             prefixIcon: const Icon(Icons.search),
+            filled: true,
+            fillColor: Theme.of(
+              context,
+            ).colorScheme.surface.withValues(alpha: .82),
+            suffixIcon: query.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: widget.en ? 'Clear search' : '清空搜索',
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    onPressed: () {
+                      search.clear();
+                      setState(() => query = '');
+                    },
+                  ),
             hintText: widget.en
                 ? 'Search effect, Chinese name or ID'
                 : '搜索效果名称、英文名或 ID',
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 6),
         SizedBox(
-          height: 54,
+          height: 48,
           child: HorizontalCategoryBar(
             children: [
               for (final key in ['all', ...groups.keys])
@@ -5193,7 +5419,10 @@ class _EffectLibraryState extends State<EffectLibrary> {
                             : groups[key]![widget.en ? 1 : 0],
                       ),
                       selected: group == key,
-                      onSelected: (_) => setState(() => group = key),
+                      onSelected: (_) => setState(() {
+                        group = key;
+                        preset = null;
+                      }),
                     ),
                   ),
                 ),
@@ -5206,7 +5435,43 @@ class _EffectLibraryState extends State<EffectLibrary> {
               '${rows.length} ${widget.en ? 'effects' : '项效果'}',
               style: const TextStyle(fontSize: 12),
             ),
-            const Spacer(),
+            const SizedBox(width: 8),
+            Flexible(
+              child: PopupMenuButton<int>(
+                tooltip: widget.en ? 'Quick filters' : '快捷筛选',
+                initialValue: preset ?? -1,
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: -1,
+                    child: Text(widget.en ? 'All effects' : '全部效果'),
+                  ),
+                  for (var i = 0; i < presets.length; i++)
+                    PopupMenuItem(value: i, child: Text(presets[i])),
+                ],
+                onSelected: (i) {
+                  resetFilters();
+                  setState(() => preset = i < 0 ? null : i);
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.filter_alt_outlined, size: 18),
+                      Flexible(
+                        child: Text(
+                          preset == null
+                              ? (widget.en ? 'Quick filters' : '快捷筛选')
+                              : presets[preset!],
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const Icon(Icons.arrow_drop_down),
+                    ],
+                  ),
+                ),
+              ),
+            ),
             if (widget.onToggle != null)
               FilterChip(
                 label: Text(widget.en ? 'Selected only' : '仅显示已选'),
@@ -5217,53 +5482,67 @@ class _EffectLibraryState extends State<EffectLibrary> {
         ),
         const SizedBox(height: 8),
         Expanded(
-          child: ListView.builder(
-            itemCount: rows.length,
-            itemBuilder: (context, i) {
-              final row = rows[i];
-              final id = row['id'] as int;
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Material(
-                  color: widget.selected.contains(id)
-                      ? Theme.of(context).colorScheme.secondaryContainer
-                      : Theme.of(context).colorScheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(16),
-                  child: ListTile(
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 7,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    leading: widget.onToggle == null
-                        ? const Icon(Icons.auto_awesome_outlined)
-                        : Checkbox(
-                            value: widget.selected.contains(id),
-                            onChanged: (_) => widget.onToggle!(id),
+          child: rows.isEmpty
+              ? Center(
+                  child: widget.effects.isEmpty
+                      ? Text(widget.en ? 'No effects available' : '暂无可用效果')
+                      : TextButton.icon(
+                          icon: const Icon(Icons.filter_alt_off_outlined),
+                          label: Text(
+                            widget.en
+                                ? 'No matches · Reset filters'
+                                : '没有匹配的效果，重置筛选',
                           ),
-                    title: Text(
-                      recordName(row, widget.en),
-                      style: const TextStyle(fontWeight: FontWeight.w500),
-                    ),
-                    subtitle: Text(
-                      '#$id  ·  ${groups[row['groupKey']]?[widget.en ? 1 : 0] ?? row['groupKey']}${row['experimental'] == true ? '  ·  ${widget.en ? 'Experimental' : '实验性'}' : ''}',
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.info_outline),
-                      tooltip: widget.en ? 'View details' : '查看详情',
-                      onPressed: () => showEffectDetails(row),
-                    ),
-                    onTap: widget.onToggle == null
-                        ? () => showEffectDetails(row)
-                        : () => widget.onToggle!(id),
-                  ),
+                          onPressed: resetFilters,
+                        ),
+                )
+              : ListView.builder(
+                  itemCount: rows.length,
+                  itemBuilder: (context, i) {
+                    final row = rows[i];
+                    final id = row['id'] as int;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Material(
+                        color: widget.selected.contains(id)
+                            ? Theme.of(context).colorScheme.secondaryContainer
+                            : Theme.of(context).colorScheme.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(16),
+                        child: ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 7,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          leading: widget.onToggle == null
+                              ? const Icon(Icons.auto_awesome_outlined)
+                              : Checkbox(
+                                  value: widget.selected.contains(id),
+                                  onChanged: (_) => widget.onToggle!(id),
+                                ),
+                          title: Text(
+                            recordName(row, widget.en),
+                            style: const TextStyle(fontWeight: FontWeight.w500),
+                          ),
+                          subtitle: Text(
+                            '#$id  ·  ${groups[row['groupKey']]?[widget.en ? 1 : 0] ?? row['groupKey']}${row['experimental'] == true ? '  ·  ${widget.en ? 'Experimental' : '实验性'}' : ''}',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.info_outline),
+                            tooltip: widget.en ? 'View details' : '查看详情',
+                            onPressed: () => showEffectDetails(row),
+                          ),
+                          onTap: widget.onToggle == null
+                              ? () => showEffectDetails(row)
+                              : () => widget.onToggle!(id),
+                        ),
+                      ),
+                    );
+                  },
                 ),
-              );
-            },
-          ),
         ),
       ],
     );
@@ -5317,12 +5596,14 @@ class PlanetEditor extends StatefulWidget {
     required this.effects,
     required this.planets,
     required this.en,
+    this.templates = const [],
     this.frosted = false,
     this.frostOpacity = .76,
     this.onSave,
   });
   final Json target;
   final List<Json> effects, planets;
+  final List<Json> templates;
   final bool en;
   final bool frosted;
   final double frostOpacity;
@@ -5336,6 +5617,46 @@ class _PlanetEditorState extends State<PlanetEditor> {
   late Set<int> selected;
   int tab = 0;
   bool saving = false;
+  bool confirming = false;
+
+  bool get changed =>
+      jsonEncode({...draft, 'effects': selected.toList()}) !=
+      jsonEncode(widget.target);
+
+  Future<void> requestClose() async {
+    if (saving || confirming || !mounted) return;
+    if (changed) {
+      confirming = true;
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text(t('放弃未保存的修改？', 'Discard unsaved changes?')),
+          content: Text(
+            t(
+              '关闭后，本次修改将丢失。',
+              'Your edits will be lost if you close this plan.',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: Text(t('继续编辑', 'Keep editing')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: Text(t('放弃修改', 'Discard')),
+            ),
+          ],
+        ),
+      );
+      confirming = false;
+      if (discard != true) return;
+    }
+    if (mounted && ModalRoute.isCurrentOf(context) == true) {
+      Navigator.pop(context);
+    }
+  }
+
   String? saveError;
   String t(String zh, String en) => widget.en ? en : zh;
   @override
@@ -5360,8 +5681,337 @@ class _PlanetEditorState extends State<PlanetEditor> {
   @override
   Widget build(BuildContext context) {
     final p = widget.planets.where((p) => p['id'] == draft['planet']);
+    return PopScope<Json>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) requestClose();
+      },
+      child: editor(p),
+    );
+  }
+
+  Future<void> chooseTemplate() async {
+    final result = await showDialog<Set<int>>(
+      context: context,
+      builder: (_) => PlanTemplates(
+        english: widget.en,
+        current: selected,
+        templates: {
+          for (final row in widget.templates)
+            if (row['planet'] != draft['planet'] && row['effects'] is List)
+              row['planet'] as int: Set<int>.from(row['effects']),
+        },
+        names: {
+          for (final row in widget.planets)
+            row['id'] as int: recordName(row, widget.en),
+        },
+        effects: {
+          for (final row in widget.effects)
+            row['id'] as int: recordName(row, widget.en),
+        },
+      ),
+    );
+    if (mounted && result != null) setState(() => selected = result);
+  }
+
+  Future<void> previewChanges() async {
+    final previous = Set<int>.from(widget.target['effects']);
+    final added = selected.difference(previous);
+    final removed = previous.difference(selected);
+    final names = {
+      for (final row in widget.effects) row['id']: recordName(row, widget.en),
+    };
+    final fields = {
+      'enabled': t('启用方案', 'Enabled'),
+      'campaign': t('添加作战', 'Add operations'),
+      'campaign_type': t('作战类型', 'Operation type'),
+      'campaign_race': t('敌人', 'Enemy'),
+      'owner': t('控制方', 'Owner'),
+      'force_open': t('开放星球', 'Open planet'),
+      'open_regions': t('开放区域', 'Open areas'),
+      'initialize_regions': t('补齐区域', 'Add areas'),
+      'campaign_count': t('可选作战数', 'Operation count'),
+      'defense_source': t('进攻来源', 'Attack source'),
+      'defense_level': t('防守等级', 'Defense level'),
+      'defense_hours': t('防守时长', 'Defense hours'),
+      'defense_count': t('防守数量', 'Defense count'),
+    };
+    String display(String key, dynamic value) {
+      if (value == null) return t('默认', 'Default');
+      if (value is bool) return value ? t('开', 'On') : t('关', 'Off');
+      if (key == 'campaign_type') {
+        return {
+              0: t('普通', 'Standard'),
+              1: t('侦察', 'Recon'),
+              2: t('高优先级', 'High priority'),
+              3: t('城市', 'City'),
+              4: t('防守', 'Defense'),
+            }[value] ??
+            '$value';
+      }
+      if (key == 'campaign_race' || key == 'owner') {
+        return {
+              0: t('自动', 'Auto'),
+              1: t('超级地球', 'Super Earth'),
+              2: t('终结族', 'Terminids'),
+              3: t('机器人', 'Automatons'),
+              4: t('光能者', 'Illuminate'),
+            }[value] ??
+            '$value';
+      }
+      return '$value';
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(t('预览修改', 'Review changes')),
+        scrollable: true,
+        content: SizedBox(
+          width: 440,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                t('仅对比本次编辑前后的本地方案。', 'Local changes since opening the editor.'),
+              ),
+              const SizedBox(height: 12),
+              if (!changed) Text(t('暂无修改', 'No changes')),
+              if (variantGroups
+                      .where((g) => g.$2 == 4 && g.$3.any(selected.contains))
+                      .length >
+                  1)
+                Text(
+                  t(
+                    '选中了多种重甲激增标记，建议只保留一种。',
+                    'Multiple heavy surge markers selected. Keep one.',
+                  ),
+                ),
+              for (final g in variantGroups)
+                if (g.$3.length == 2 &&
+                    g.$3.any(selected.contains) &&
+                    !g.$3.every(selected.contains))
+                  Text(
+                    t(
+                      '「${g.$1}」只选了部分关联效果，请核对图标与实际效果。',
+                      '${names[g.$3.first] ?? g.$1}: check the effect and icon pairing.',
+                    ),
+                  ),
+              if (selected.intersection({1373, 1374, 1375}).length > 1)
+                Text(
+                  t(
+                    '已选择多种风暴，建议在天气页保留一种。',
+                    'Multiple storms selected. Choose one in Weather.',
+                  ),
+                ),
+              for (final key in fields.keys)
+                if (widget.target[key] != draft[key])
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 5),
+                    child: Text(
+                      '${fields[key]}   ${display(key, widget.target[key])} → ${display(key, draft[key])}',
+                    ),
+                  ),
+              for (final group in [added, removed])
+                for (final id in group)
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      group == added
+                          ? Icons.add_circle_outline
+                          : Icons.remove_circle_outline,
+                    ),
+                    title: Text(
+                      '${names[id] ?? t("未知效果", "Unknown effect")} · #$id',
+                    ),
+                  ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: Text(t('返回编辑', 'Back to editor')),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget editorTitle(Iterable<Json> planets) {
+    final colors = Theme.of(context).colorScheme;
+    final id = draft['planet'];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 18, 12, 16),
+      child: Row(
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: colors.primaryContainer,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Icon(
+                Icons.public_rounded,
+                color: colors.onPrimaryContainer,
+                size: 24,
+              ),
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  planets.isEmpty
+                      ? t('星球方案', 'Planet plan')
+                      : recordName(planets.first, widget.en),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 22,
+                    height: 1.2,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '#$id  ·  ${draft['enabled'] == true ? t('已启用', 'Enabled') : t('已暂停', 'Paused')}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (changed)
+            Text(
+              t('未保存', 'Unsaved'),
+              style: TextStyle(
+                color: colors.primary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          if (widget.templates.any((row) => row['planet'] != draft['planet']))
+            IconButton(
+              onPressed: saving ? null : chooseTemplate,
+              tooltip: t('套用方案模板', 'Use plan template'),
+              icon: const Icon(Icons.copy_all_outlined),
+            ),
+          IconButton(
+            onPressed: saving ? null : previewChanges,
+            tooltip: t('预览修改', 'Review changes'),
+            icon: const Icon(Icons.difference_outlined),
+          ),
+          IconButton(
+            onPressed: saving ? null : requestClose,
+            tooltip: t('关闭', 'Close'),
+            icon: const Icon(Icons.close_rounded),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget editorNavigation() {
+    final colors = Theme.of(context).colorScheme;
+    final sections = [
+      (Icons.auto_awesome_outlined, t('效果', 'Effects')),
+      (Icons.tune_rounded, t('星球设置', 'Planet settings')),
+      (Icons.cloud_outlined, t('天气', 'Weather')),
+    ];
+    return LayoutBuilder(
+      builder: (context, box) {
+        final showIcons =
+            box.maxWidth >=
+            (widget.en ? 510 : 390) * MediaQuery.textScalerOf(context).scale(1);
+        return Material(
+          color: colors.surface.withValues(alpha: .72),
+          borderRadius: BorderRadius.circular(18),
+          child: Padding(
+            padding: const EdgeInsets.all(4),
+            child: Row(
+              children: [
+                for (var index = 0; index < sections.length; index++)
+                  Expanded(
+                    child: Semantics(
+                      selected: tab == index,
+                      child: TextButton(
+                        onPressed: saving
+                            ? null
+                            : () {
+                                if (tab == index) return;
+                                FocusScope.of(context).unfocus();
+                                setState(() => tab = index);
+                              },
+                        style: TextButton.styleFrom(
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 10,
+                          ),
+                          backgroundColor: tab == index
+                              ? colors.secondaryContainer
+                              : Colors.transparent,
+                          foregroundColor: tab == index
+                              ? colors.onSecondaryContainer
+                              : colors.onSurfaceVariant,
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            if (showIcons) ...[
+                              Icon(sections[index].$1, size: 18),
+                              const SizedBox(width: 8),
+                            ],
+                            Flexible(
+                              child: Text(
+                                sections[index].$2,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontWeight: tab == index
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget section(List<Widget> children) => Material(
+    color: Theme.of(context).colorScheme.surface.withValues(alpha: .74),
+    borderRadius: BorderRadius.circular(18),
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      ),
+    ),
+  );
+
+  Widget editor(Iterable<Json> p) {
     return EditorDismissMotion(
       enabled: !saving,
+      onDismissRequested: requestClose,
       builder: (context, dragHeader) => ClipRRect(
         borderRadius: BorderRadius.circular(ExpressiveTheme.panelRadius),
         child: BackdropFilter(
@@ -5377,71 +6027,42 @@ class _PlanetEditorState extends State<PlanetEditor> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                dragHeader(
-                  Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                t('星球方案', 'Planet plan'),
-                                style: Theme.of(context).textTheme.labelMedium,
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                p.isEmpty
-                                    ? '#${draft['planet']}'
-                                    : recordName(p.first, widget.en),
-                                style: const TextStyle(
-                                  fontSize: 24,
-                                  fontWeight: FontWeight.w700,
+                dragHeader(editorTitle(p)),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  child: editorNavigation(),
+                ),
+                const SizedBox(height: 14),
+                Expanded(
+                  child: IgnorePointer(
+                    ignoring: saving,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Offstage(
+                            offstage: tab != 0,
+                            child: ExcludeFocus(
+                              excluding: tab != 0,
+                              child: TickerMode(
+                                enabled: tab == 0,
+                                child: EffectLibrary(
+                                  effects: widget.effects,
+                                  en: widget.en,
+                                  selected: selected,
+                                  onToggle: toggle,
                                 ),
                               ),
-                            ],
+                            ),
                           ),
-                        ),
-                        IconButton(
-                          onPressed: saving
-                              ? null
-                              : () => Navigator.pop(context),
-                          tooltip: t('放弃本次修改', 'Discard changes'),
-                          icon: const Icon(Icons.close),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 24),
-                  child: LiquidTabs(
-                    labels: [
-                      t('效果', 'Effects'),
-                      t('星球设置', 'Planet settings'),
-                      t('天气', 'Weather'),
-                    ],
-                    selected: tab,
-                    onSelected: (index) => setState(() => tab = index),
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 24),
-                    child: MotionEntrance(
-                      key: ValueKey('editor-tab-motion-$tab'),
-                      child: switch (tab) {
-                        0 => EffectLibrary(
-                          effects: widget.effects,
-                          en: widget.en,
-                          selected: selected,
-                          onToggle: toggle,
-                        ),
-                        1 => operations(),
-                        _ => weather(),
-                      },
+                          if (tab != 0)
+                            MotionEntrance(
+                              key: ValueKey('editor-tab-motion-$tab'),
+                              child: tab == 1 ? operations() : weather(),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -5478,17 +6099,40 @@ class _PlanetEditorState extends State<PlanetEditor> {
                     ),
                   ),
                 Padding(
-                  padding: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 12,
+                  ),
                   child: Row(
                     children: [
                       Expanded(
-                        child: Text(
-                          '${selected.length} / 32  ${t('个效果', 'effects')}',
-                          style: const TextStyle(fontSize: 12),
+                        child: Row(
+                          children: [
+                            SizedBox.square(
+                              dimension: 24,
+                              child: CircularProgressIndicator(
+                                value: selected.length / 32,
+                                strokeWidth: 3,
+                                backgroundColor: Theme.of(
+                                  context,
+                                ).colorScheme.outlineVariant,
+                                color: selected.length >= 32
+                                    ? Theme.of(context).colorScheme.error
+                                    : null,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Flexible(
+                              child: Text(
+                                '${selected.length} / 32  ${t('个效果', 'effects')}',
+                                style: Theme.of(context).textTheme.labelLarge,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                       TextButton(
-                        onPressed: saving ? null : () => Navigator.pop(context),
+                        onPressed: saving ? null : requestClose,
                         child: Text(t('取消', 'Cancel')),
                       ),
                       const SizedBox(width: 12),
@@ -5526,8 +6170,17 @@ class _PlanetEditorState extends State<PlanetEditor> {
                                   }
                                 }
                               },
-                        icon: const Icon(Icons.check, size: 18),
-                        label: Text(t('保存方案', 'Save plan')),
+                        icon: saving
+                            ? const SizedBox.square(
+                                dimension: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.check, size: 18),
+                        label: Text(
+                          saving ? t('保存中', 'Saving') : t('保存方案', 'Save plan'),
+                        ),
                       ),
                     ],
                   ),
@@ -5604,148 +6257,156 @@ class _PlanetEditorState extends State<PlanetEditor> {
     return ListView(
       key: const PageStorageKey('planet-operations'),
       children: [
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(t('启用方案', 'Enable plan')),
-          subtitle: Text(
-            t(
-              '开启后应用这颗星球的作战和效果设置。关闭后暂停应用，已保存的设置会保留。',
-              'Applies this planet’s operations and effects. Turn off to pause the plan while keeping its saved settings.',
-            ),
-          ),
-          value: draft['enabled'] == true,
-          onChanged: (v) => setState(() => draft['enabled'] = v),
-        ),
-        const SizedBox(height: 20),
-        Text(
-          t('作战类型', 'Operation type'),
-          style: Theme.of(context).textTheme.titleSmall,
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final item in [
-              (-1, t('保持原样', 'Keep as is')),
-              (0, t('普通作战', 'Standard operations')),
-              (3, t('城市作战', 'City operations')),
-              (4, t('防守作战（实验性）', 'Defense operations (experimental)')),
-              if (mode == -2) (-2, t('保留已有设置', 'Keep saved settings')),
-            ])
-              ChoiceChip(
-                label: Text(item.$2),
-                selected: mode == item.$1,
-                onSelected: (selected) {
-                  if (selected && item.$1 != -2) selectOperationMode(item.$1);
-                },
+        section([
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            secondary: const Icon(Icons.power_settings_new_rounded),
+            title: Text(t('启用方案', 'Enable plan')),
+            subtitle: Text(
+              t(
+                '开启后应用这颗星球的作战和效果设置。关闭后暂停应用，已保存的设置会保留。',
+                'Applies this planet’s operations and effects. Turn off to pause the plan while keeping its saved settings.',
               ),
-          ],
-        ),
-        Padding(
-          padding: const EdgeInsets.only(top: 8, bottom: 20),
-          child: Text(switch (mode) {
-            -1 => t(
-              '不改变游戏原本的作战安排。',
-              'Leaves the game’s original operations unchanged.',
             ),
-            3 => t(
-              '尝试添加城市作战，并自动准备所需区域。没有可用城市区域时改用普通作战。',
-              'Tries to add city operations and prepares the required areas. Uses standard operations if no city areas are available.',
-            ),
-            4 => t(
-              '守卫这颗星球。选择敌人及其出发星球，其余选项通常不用改。此功能仍在验证中。',
-              'Defend this planet. Choose the enemy and its source planet; other options usually need no changes. This feature is still being verified.',
-            ),
-            -2 => t(
-              '保留原方案的设置。需要调整时展开“更多设置”。',
-              'Keeps your saved settings. Open More settings to adjust them.',
-            ),
-            _ => t(
-              '尝试让这颗星球可以游玩，自动添加作战并准备可用区域。一般选择这一项即可。',
-              'Tries to make the planet playable by adding operations and preparing available areas. This is the usual choice.',
-            ),
-          }, style: Theme.of(context).textTheme.bodySmall),
-        ),
-        if (mode != -1) ...[
-          Text(t('敌人', 'Enemy'), style: Theme.of(context).textTheme.titleSmall),
+            value: draft['enabled'] == true,
+            onChanged: (v) => setState(() => draft['enabled'] = v),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        section([
+          Text(
+            t('作战类型', 'Operation type'),
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
               for (final item in [
-                if (mode != 4 || race == 0) (0, t('自动选择', 'Automatic')),
-                if (race == 1) (1, t('沿用旧设置', 'Keep legacy setting')),
-                (2, t('终结族', 'Terminids')),
-                (3, t('机器人', 'Automatons')),
-                (4, t('光能者', 'Illuminate')),
+                (-1, t('保持原样', 'Keep as is')),
+                (0, t('普通作战', 'Standard operations')),
+                (3, t('城市作战', 'City operations')),
+                (4, t('防守作战（实验性）', 'Defense operations (experimental)')),
+                if (mode == -2) (-2, t('保留已有设置', 'Keep saved settings')),
               ])
                 ChoiceChip(
                   label: Text(item.$2),
-                  selected: race == item.$1,
+                  selected: mode == item.$1,
                   onSelected: (selected) {
-                    if (!selected) return;
-                    setState(() {
-                      draft['campaign_race'] = item.$1;
-                      if (item.$1 < 2) draft['initialize_regions'] = false;
-                      if (mode == 4) {
-                        draft['owner'] = 1;
-                        selectDefenseSource();
-                      } else if (draft['force_open'] == true) {
-                        draft['owner'] = item.$1;
-                      }
-                    });
+                    if (selected && item.$1 != -2) selectOperationMode(item.$1);
                   },
                 ),
             ],
           ),
           Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              race == 0
-                  ? t(
-                      '自动选择会沿用星球上的敌人；无法识别时使用终结族。',
-                      'Automatic keeps the planet’s enemy, using Terminids if it cannot be identified.',
-                    )
-                  : t(
-                      '设置这颗星球的作战中出现哪一方敌人。',
-                      'Chooses the enemy faction for this planet’s operations.',
-                    ),
+            padding: const EdgeInsets.only(top: 8, bottom: 20),
+            child: Text(switch (mode) {
+              -1 => t(
+                '不改变游戏原本的作战安排。',
+                'Leaves the game’s original operations unchanged.',
+              ),
+              3 => t(
+                '尝试添加城市作战，并自动准备所需区域。没有可用城市区域时改用普通作战。',
+                'Tries to add city operations and prepares the required areas. Uses standard operations if no city areas are available.',
+              ),
+              4 => t(
+                '守卫这颗星球。选择敌人及其出发星球，其余选项通常不用改。此功能仍在验证中。',
+                'Defend this planet. Choose the enemy and its source planet; other options usually need no changes. This feature is still being verified.',
+              ),
+              -2 => t(
+                '保留原方案的设置。需要调整时展开“更多设置”。',
+                'Keeps your saved settings. Open More settings to adjust them.',
+              ),
+              _ => t(
+                '尝试让这颗星球可以游玩，自动添加作战并准备可用区域。一般选择这一项即可。',
+                'Tries to make the planet playable by adding operations and preparing available areas. This is the usual choice.',
+              ),
+            }, style: Theme.of(context).textTheme.bodySmall),
+          ),
+          if (mode != -1) ...[
+            Text(
+              t('敌人', 'Enemy'),
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final item in [
+                  if (mode != 4 || race == 0) (0, t('自动选择', 'Automatic')),
+                  if (race == 1) (1, t('沿用旧设置', 'Keep legacy setting')),
+                  (2, t('终结族', 'Terminids')),
+                  (3, t('机器人', 'Automatons')),
+                  (4, t('光能者', 'Illuminate')),
+                ])
+                  ChoiceChip(
+                    label: Text(item.$2),
+                    selected: race == item.$1,
+                    onSelected: (selected) {
+                      if (!selected) return;
+                      setState(() {
+                        draft['campaign_race'] = item.$1;
+                        if (item.$1 < 2) draft['initialize_regions'] = false;
+                        if (mode == 4) {
+                          draft['owner'] = 1;
+                          selectDefenseSource();
+                        } else if (draft['force_open'] == true) {
+                          draft['owner'] = item.$1;
+                        }
+                      });
+                    },
+                  ),
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                race == 0
+                    ? t(
+                        '自动选择会沿用星球上的敌人；无法识别时使用终结族。',
+                        'Automatic keeps the planet’s enemy, using Terminids if it cannot be identified.',
+                      )
+                    : t(
+                        '设置这颗星球的作战中出现哪一方敌人。',
+                        'Chooses the enemy faction for this planet’s operations.',
+                      ),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+          ],
+          if (mode == 4) ...[
+            const SizedBox(height: 16),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final chosen = await showDialog<Json>(
+                  context: context,
+                  builder: (context) => PlanetPicker(
+                    planets: widget.planets
+                        .where((p) => p['id'] != draft['planet'])
+                        .toList(),
+                    en: widget.en,
+                  ),
+                );
+                if (chosen != null && mounted) {
+                  setState(() => draft['defense_source'] = chosen['id']);
+                }
+              },
+              icon: const Icon(Icons.public),
+              label: Text('${t('敌人从哪来', 'Enemy source planet')} · $sourceName'),
+            ),
+            Text(
+              t(
+                '敌人从这颗星球发起进攻。请选择由上方所选敌人控制的星球。',
+                'The enemy attacks from this planet. Choose a planet controlled by the enemy selected above.',
+              ),
               style: Theme.of(context).textTheme.bodySmall,
             ),
-          ),
-        ],
-        if (mode == 4) ...[
-          const SizedBox(height: 16),
-          OutlinedButton.icon(
-            onPressed: () async {
-              final chosen = await showDialog<Json>(
-                context: context,
-                builder: (context) => PlanetPicker(
-                  planets: widget.planets
-                      .where((p) => p['id'] != draft['planet'])
-                      .toList(),
-                  en: widget.en,
-                ),
-              );
-              if (chosen != null && mounted) {
-                setState(() => draft['defense_source'] = chosen['id']);
-              }
-            },
-            icon: const Icon(Icons.public),
-            label: Text('${t('敌人从哪来', 'Enemy source planet')} · $sourceName'),
-          ),
-          Text(
-            t(
-              '敌人从这颗星球发起进攻。请选择由上方所选敌人控制的星球。',
-              'The enemy attacks from this planet. Choose a planet controlled by the enemy selected above.',
-            ),
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
-        const SizedBox(height: 20),
-        advancedOperations(),
+          ],
+        ]),
+        const SizedBox(height: 12),
+        section([advancedOperations()]),
         const SizedBox(height: 24),
         Text(
           t(
@@ -5971,22 +6632,31 @@ class _PlanetEditorState extends State<PlanetEditor> {
     },
   );
   Widget weather() {
+    final colors = Theme.of(context).colorScheme;
     final current = selected.intersection({1373, 1374, 1375});
     final value = current.isEmpty ? 0 : current.first;
     return ListView(
       children: [
-        Text(
-          t('异界风暴', 'Exostorm'),
-          style: Theme.of(context).textTheme.titleLarge,
-        ),
-        const SizedBox(height: 12),
-        Text(
-          t(
-            '预设同时影响天气与事件作战；II、III 仍为实验性。',
-            'These presets affect weather and event operations. II and III remain experimental.',
+        section([
+          Row(
+            children: [
+              Icon(Icons.thunderstorm_outlined, color: colors.primary),
+              const SizedBox(width: 10),
+              Text(
+                t('异界风暴', 'Exostorm'),
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ],
           ),
-        ),
-        const SizedBox(height: 22),
+          const SizedBox(height: 8),
+          Text(
+            t(
+              '选择一种风暴等级，会同时影响天气和事件作战。选择“不指定”可移除风暴，保留其他效果。',
+              'Choose one storm level for weather and event operations. Unspecified removes the storm and keeps other effects.',
+            ),
+          ),
+        ]),
+        const SizedBox(height: 14),
         for (final item in [
           (0, t('不指定', 'Unspecified')),
           (1373, t('一级异界风暴', 'Exostorm I')),
@@ -5995,33 +6665,39 @@ class _PlanetEditorState extends State<PlanetEditor> {
         ])
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
-            child: ListTile(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
+            child: Material(
+              color: value == item.$1
+                  ? colors.secondaryContainer
+                  : colors.surface.withValues(alpha: .74),
+              borderRadius: BorderRadius.circular(16),
+              clipBehavior: Clip.antiAlias,
+              child: ListTile(
+                selected: value == item.$1,
+                selectedColor: colors.onSecondaryContainer,
+                leading: Icon(switch (item.$1) {
+                  0 => Icons.cloud_off_outlined,
+                  1373 => Icons.cloud_outlined,
+                  1374 => Icons.grain_rounded,
+                  _ => Icons.thunderstorm_outlined,
+                }),
+                trailing: Icon(
+                  value == item.$1
+                      ? Icons.check_circle_rounded
+                      : Icons.radio_button_off,
+                ),
+                title: Text(item.$2),
+                onTap: () {
+                  final next = {...selected}..removeAll({1373, 1374, 1375});
+                  if (item.$1 != 0) next.add(item.$1);
+                  if (next.length > 32) {
+                    toggle(item.$1);
+                    return;
+                  }
+                  setState(() => selected = next);
+                },
               ),
-              tileColor: value == item.$1
-                  ? Theme.of(context).colorScheme.primaryContainer
-                  : null,
-              leading: Icon(
-                value == item.$1
-                    ? Icons.radio_button_checked
-                    : Icons.radio_button_off,
-              ),
-              title: Text(item.$2),
-              onTap: () {
-                final next = {...selected}..removeAll({1373, 1374, 1375});
-                if (item.$1 != 0) next.add(item.$1);
-                if (next.length <= 32) setState(() => selected = next);
-              },
             ),
           ),
-        const SizedBox(height: 20),
-        Text(
-          t(
-            '白天、傍晚、夜晚：控制字段待实机确认，暂未开放无效开关。',
-            'Day, dusk and night: control fields await in-game verification.',
-          ),
-        ),
       ],
     );
   }
