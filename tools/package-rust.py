@@ -11,6 +11,7 @@ p=argparse.ArgumentParser()
 p.add_argument('--output',type=Path,required=True)
 p.add_argument('--proxy-runtime',type=Path,required=True)
 p.add_argument('--solid-payload',type=Path,help='Write an XZ launcher payload containing the complete distribution')
+p.add_argument('--encrypt',action='store_true',help='Encrypt the solid payload; the launcher must be built with CPV_PAYLOAD_ENCRYPTED=1')
 p.add_argument('--launcher-only',action='store_true',help='Prepare the launcher payload without generating distribution ZIP files')
 p.add_argument('--flutter-build',type=Path,default=ROOT/'ui/build/windows/x64/runner/Release')
 p.add_argument('--rust-build',type=Path,default=ROOT/'backend/target/release')
@@ -70,6 +71,18 @@ if a.solid_payload:
     a.solid_payload.parent.mkdir(parents=True, exist_ok=True)
     with lzma.open(a.solid_payload, 'wb', preset=6) as payload:
         payload.write(stored.getbuffer())
+    if getattr(a, 'encrypt', False):
+        # 载入器按 SHA-256 计数器流解密：文件头是 16 字节随机盐，之后是密文。
+        import hashlib, os
+        salt = os.urandom(16)
+        key = hashlib.sha256(b'cpv-payload-v1' + version.encode('utf-8') + salt).digest()
+        body = a.solid_payload.read_bytes()
+        encrypted = bytearray(salt)
+        for start in range(0, len(body), 32):
+            block = hashlib.sha256(key + start.to_bytes(8, 'little')).digest()
+            chunk = body[start:start + 32]
+            encrypted.extend(x ^ y for x, y in zip(chunk, block))
+        a.solid_payload.write_bytes(bytes(encrypted))
 if a.launcher_only:
     print(json.dumps({'release':str(release),'files':len(files)},ensure_ascii=False))
     raise SystemExit(0)

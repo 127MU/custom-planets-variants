@@ -29,6 +29,11 @@ fn main() {
         println!("cargo:rustc-cfg=cpv_xz_payload");
     }
     println!("cargo:rustc-check-cfg=cfg(cpv_xz_payload)");
+    println!("cargo:rustc-check-cfg=cfg(cpv_encrypted_payload)");
+    println!("cargo:rerun-if-env-changed=CPV_PAYLOAD_ENCRYPTED");
+    if env::var_os("CPV_PAYLOAD_ENCRYPTED").is_some() {
+        println!("cargo:rustc-cfg=cpv_encrypted_payload");
+    }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let icon = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap())
         .join("../assets/app.ico")

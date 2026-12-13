@@ -14,6 +14,30 @@ use std::{
 const PAYLOAD: &[u8] = include_bytes!(env!("CPV_PAYLOAD"));
 #[cfg(cpv_xz_payload)]
 const PAYLOAD_MANIFEST: &[u8] = include_bytes!(env!("CPV_PAYLOAD_MANIFEST"));
+// 载荷用 SHA-256 计数器流加密后再做 XZ，缓存目录只有解密后的运行文件。
+#[cfg(cpv_encrypted_payload)]
+fn plain_payload(payload: &[u8]) -> Result<Vec<u8>> {
+    ensure!(payload.len() > 16, "Encrypted payload is truncated");
+    let (salt, body) = payload.split_at(16);
+    let mut seed = Sha256::new();
+    seed.update(b"cpv-payload-v1");
+    seed.update(env!("CARGO_PKG_VERSION").as_bytes());
+    seed.update(salt);
+    let key = seed.finalize();
+    let mut out = Vec::with_capacity(body.len());
+    for (index, chunk) in body.chunks(32).enumerate() {
+        let mut block = Sha256::new();
+        block.update(key);
+        block.update(((index * 32) as u64).to_le_bytes());
+        let stream = block.finalize();
+        out.extend(chunk.iter().zip(stream.iter()).map(|(a, b)| a ^ b));
+    }
+    Ok(out)
+}
+#[cfg(not(cpv_encrypted_payload))]
+fn plain_payload(payload: &[u8]) -> Result<Vec<u8>> {
+    Ok(payload.to_vec())
+}
 // 单文件载荷内的目录前缀必须与打包脚本一致；两者都跟随 Cargo.toml 版本。
 const PREFIX: &str = concat!("CPV_", env!("CARGO_PKG_VERSION"));
 fn hash(data: &[u8]) -> String {
@@ -154,8 +178,9 @@ fn expand(cache: &Path, id: &str) -> Result<(PathBuf, usize)> {
     #[cfg(cpv_xz_payload)]
     let bytes = {
         const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
+        let plain = plain_payload(PAYLOAD)?;
         let mut bytes = Vec::new();
-        lzma_rust2::XzReader::new(PAYLOAD, false)
+        lzma_rust2::XzReader::new(plain.as_slice(), false)
             .take(MAX_ARCHIVE + 1)
             .read_to_end(&mut bytes)?;
         ensure!(
