@@ -786,6 +786,8 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
                   if isinstance(c, dict) and type(c.get("planetIndex")) is int}
         owners = {p["index"]: p.get("owner") for p in planets
                   if isinstance(p, dict) and type(p.get("index")) is int}
+        defense_ready = all(isinstance(document.get(name), list)
+                            for name in ("planetAttacks", "planetEvents", "jointOperations"))
         for index in sorted(planet_ids):
             if index in known:
                 continue
@@ -798,16 +800,32 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
             # super-earth planet or an unknown owner is left alone.
             if index in listed:
                 native = owners.get(index)
-                if native not in (2, 3, 4):
+                if native in (2, 3, 4):
+                    target_owner, target_race = 0, native
+                    campaign_type, defense_source = 1, -1
+                elif defense_ready:
+                    # Super Earth (or unknown) planet: run a defence campaign
+                    # against a hostile faction that already holds a planet.
+                    faction = (2, 3, 4)[(index * 2654435761 >> 8) % 3]
+                    source = next(
+                        (other for other, holder in owners.items()
+                         if holder == faction and other != index), None)
+                    if source is None:
+                        continue
+                    target_owner, target_race = 1, faction
+                    campaign_type, defense_source = 4, source
+                else:
                     continue
-                target_owner, target_race = 0, native
             else:
                 target_owner, target_race = owner, race
+                campaign_type, defense_source = 1, -1
             targets.append({
                 "planet": index, "effects": [], "owner": target_owner, "campaign": True,
-                "force_open": True, "campaign_type": 1, "campaign_race": target_race,
+                "force_open": True, "campaign_type": campaign_type,
+                "campaign_race": target_race,
                 "open_regions": False, "initialize_regions": False,
-                "campaign_count": 20, "defense_source": -1, "defense_level": 20,
+                "campaign_count": 20, "defense_source": defense_source,
+                "defense_level": 20,
                 "defense_hours": 48, "defense_count": 38,
                 "dormant": index not in listed,
                 "position": {"x": round(radius * __import__("math").cos(angle), 4),
