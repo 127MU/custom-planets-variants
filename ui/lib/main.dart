@@ -2737,6 +2737,14 @@ class _CpvAppState extends State<CpvApp>
                   t('进度改写', 'Progression rewrites'),
                   state['health']?['progression']?['added'] ?? 0,
                 ),
+                metric(
+                  t('休眠星节点', 'Dormant nodes'),
+                  state['health']?['dormant'] ?? 0,
+                ),
+                metric(
+                  t('开放战役', 'Opened campaigns'),
+                  state['health']?['opened'] ?? 0,
+                ),
               ],
             ),
             const Divider(height: 34),

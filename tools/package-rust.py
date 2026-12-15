@@ -12,6 +12,7 @@ p.add_argument('--output',type=Path,required=True)
 p.add_argument('--proxy-runtime',type=Path,required=True)
 p.add_argument('--solid-payload',type=Path,help='Write an XZ launcher payload containing the complete distribution')
 p.add_argument('--encrypt',action='store_true',help='Encrypt the solid payload; the launcher must be built with CPV_PAYLOAD_ENCRYPTED=1')
+p.add_argument('--channel',default='',help='Release channel written to the manifest, e.g. preview')
 p.add_argument('--launcher-only',action='store_true',help='Prepare the launcher payload without generating distribution ZIP files')
 p.add_argument('--flutter-build',type=Path,default=ROOT/'ui/build/windows/x64/runner/Release')
 p.add_argument('--rust-build',type=Path,default=ROOT/'backend/target/release')
@@ -60,7 +61,7 @@ shutil.copy2(ROOT/'licenses/Morrow-LICENSE',release/'LICENSE')
 shutil.copy2(ROOT/'README.md',release/'README.md')
 shutil.copy2(ROOT/'README.en.md',release/'README.en.md')
 files={f.relative_to(release).as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in release.rglob('*') if f.is_file()}
-(release/'manifest.json').write_text(json.dumps({'product':'CPV','version':version,'files':files},ensure_ascii=False,indent=2),'utf8')
+(release/'manifest.json').write_text(json.dumps({'product':'CPV','version':version,'channel':a.channel,'files':files},ensure_ascii=False,indent=2),'utf8')
 if a.solid_payload:
     stored = io.BytesIO()
     entries = sorted((f for f in release.rglob('*') if f.is_file()),

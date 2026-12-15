@@ -780,8 +780,14 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
         known = {t["planet"] for t in targets}
         listed = {p["index"] for p in planets
                   if isinstance(p, dict) and type(p.get("index")) is int}
+        # Planets that have a node and no campaign are visible but locked; open
+        # them as well, otherwise only missing nodes would be added.
+        active = {c["planetIndex"] for c in document.get("campaigns") or []
+                  if isinstance(c, dict) and type(c.get("planetIndex")) is int}
         for index in sorted(planet_ids):
-            if index in known or index in listed:
+            if index in known:
+                continue
+            if index in listed and index in active:
                 continue
             angle = (index * 2.399963) % 6.283185
             radius = 0.45 + (index % 11) / 24.0
@@ -790,7 +796,8 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
                 "force_open": True, "campaign_type": 1, "campaign_race": race,
                 "open_regions": False, "initialize_regions": False,
                 "campaign_count": 20, "defense_source": -1, "defense_level": 20,
-                "defense_hours": 48, "defense_count": 38, "dormant": True,
+                "defense_hours": 48, "defense_count": 38,
+                "dormant": index not in listed,
                 "position": {"x": round(radius * __import__("math").cos(angle), 4),
                              "y": round(radius * __import__("math").sin(angle), 4)},
             })
@@ -1042,6 +1049,8 @@ class WarStatusAddon:
         self.allowed = None
         self.effect_types = {}
         self.rewrites = 0
+        self.dormant = 0
+        self.planets_opened = 0
         self.health_path = None
         self.plan_path = None
         self.plan_stamp = None
@@ -1071,7 +1080,7 @@ class WarStatusAddon:
         try:
             target = Path(self.health_path)
             temporary = target.with_suffix(".tmp")
-            temporary.write_text(json.dumps({"message": message, "ready": self.ready, "router_port": self.api_router.port if self.api_router else 0, "failures": self.failures, "connection": self.connection, "inventory": self.inventory, "item_catalog": self.item_catalog, "special": self.special, "rewrites": self.rewrites, "statuses": self.statuses, "catalog_count": self.catalog_count, "war_id": self.war_id, "applied_plan_digest": self.applied_plan_digest, "updated": time.time()}, ensure_ascii=False), encoding="utf-8")
+            temporary.write_text(json.dumps({"message": message, "ready": self.ready, "router_port": self.api_router.port if self.api_router else 0, "failures": self.failures, "connection": self.connection, "inventory": self.inventory, "item_catalog": self.item_catalog, "progression": self.progression, "planets": len(self.planet_ids), "dormant": self.dormant, "opened": self.planets_opened, "special": self.special, "rewrites": self.rewrites, "statuses": self.statuses, "catalog_count": self.catalog_count, "war_id": self.war_id, "applied_plan_digest": self.applied_plan_digest, "updated": time.time()}, ensure_ascii=False), encoding="utf-8")
             os.replace(temporary, target)
         except OSError:
             pass  # Diagnostics must not break forwarding.
@@ -1743,6 +1752,13 @@ class WarStatusAddon:
                 skipped = dict(region_skips)
                 region_error = '；'.join('星球 #'+str(pid)+'：'+reason for pid, reason in sorted(skipped.items()))
             if count:
+                try:
+                    self.dormant = max(0, len(changed.get("planetStatus") or [])
+                                       - len(document.get("planetStatus") or []))
+                    self.planets_opened = max(0, len(changed.get("campaigns") or [])
+                                              - len(document.get("campaigns") or []))
+                except (TypeError, ValueError):
+                    pass
                 response.content = json.dumps(changed, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
                 for header in ("etag", "content-md5", "digest"):
                     response.headers.pop(header, None)
