@@ -43,24 +43,26 @@ def weapon_series(model):
     return match.groups() if match else ("", "")
 
 
-def inject_catalog_rows(rows, ids, category=11):
-    """Clone a real catalog row for ids the client catalog does not list yet.
+def inject_catalog_rows(rows, ids, categories=None):
+    """Clone a real catalog row of the right category for missing ids.
 
-    The client only renders and equips items that exist in this response, so a
-    warbond entry whose row is missing never appears no matter what the
-    inventory or the progression list says.
+    The client only renders and equips items that exist in this response.
+    ``categories`` maps a mix id to its progression category so the clone uses
+    a template of the same kind instead of turning everything into a stratagem.
     """
     if not isinstance(rows, list) or not ids:
         return rows, 0
-    template = next((row for row in rows if isinstance(row, dict)
-                     and row.get("progressionCategory") == category
-                     and type(row.get("itemId")) is int and row.get("itemId")), None)
-    if template is None:
-        return rows, 0
+    templates = {}
+    for row in rows:
+        if isinstance(row, dict) and type(row.get("itemId")) is int and row.get("itemId"):
+            templates.setdefault(row.get("progressionCategory"), row)
     have = {row.get("mixId") for row in rows if isinstance(row, dict)}
     added = 0
     for mix_id in sorted({value for value in ids if item_id(value)}):
         if mix_id in have:
+            continue
+        template = templates.get((categories or {}).get(str(mix_id)))
+        if template is None:
             continue
         row = dict(template)
         row["itemId"] = mix_id
@@ -1019,7 +1021,15 @@ class WarStatusAddon:
         self.warbond_items = {value for value in
                               json.loads(os.environ.get("CPV_WARBOND_FALLBACK", "[]"))
                               if item_id(value)}
-        self.planet_ids = set()
+        self.item_categories = json.loads(os.environ.get("CPV_ITEM_CATEGORIES", "{}"))
+        # Fallback planet universe so dormant planets can open before the game
+        # sends its own WarInfo response.
+        self.planet_ids = {value for value in
+                           json.loads(os.environ.get("CPV_PLANET_FALLBACK", "[]"))
+                           if type(value) is int and value > 0}
+        # planet_ids may already hold the fallback universe seeded above.
+        if not hasattr(self, "planet_ids"):
+            self.planet_ids = set()
         self.progression = {"responses": 0, "status": "waiting", "http_status": 0,
                             "added": 0, "warbonds": len(self.warbond_items)}
         self.inventory = {"responses": 0, "status": "waiting", "http_status": 0, "added": 0}
@@ -1587,12 +1597,12 @@ class WarStatusAddon:
                         "categories": {key: len(value) for key, value in items.items()},
                     })
                 changed_rows, report["missing_templates"] = rewrite_weapon_catalog(rows, plan, self.armory_weapons)
-                # Do not clone catalog rows for warbond ids: their category is
-                # unknown (weapons, armour, cosmetics) and a wrong template
-                # breaks the whole armory listing. Released entries already
-                # have their own rows.
-                report["injected"] = 0
-                if changed_rows is rows:
+                injected = 0
+                if plan.get("unlockAllStratagems") or plan.get("unlockEverything"):
+                    changed_rows, injected = inject_catalog_rows(
+                        changed_rows, self.warbond_items, self.item_categories)
+                report["injected"] = injected
+                if changed_rows is rows and not injected:
                     return "missing_template" if report["missing_templates"] else "unchanged"
                 changed = {**original, "items": changed_rows} if isinstance(original, dict) else changed_rows
                 added = len(changed_rows) - len(rows)
@@ -1671,6 +1681,28 @@ class WarStatusAddon:
                 if isinstance(infos, list):
                     self.planet_ids = {row["index"] for row in infos
                                        if isinstance(row, dict) and type(row.get("index")) is int}
+                    self.reload_plan()
+                    options = self.plan.get("options") if isinstance(self.plan, dict) else {}
+                    if isinstance(options, dict) and options.get("openDormantPlanets") is True:
+                        # A node without a war-info identity is ignored by the
+                        # star map, so clone the identity from a real planet.
+                        template = next((row for row in infos if isinstance(row, dict)
+                                         and row.get("index") is not None), None)
+                        missing = sorted(self.planet_ids - {row["index"] for row in infos
+                                                             if isinstance(row, dict)})
+                        if missing and template is not None:
+                            identity = dict(template)
+                            for index in missing:
+                                entry = dict(identity)
+                                entry["index"] = index
+                                infos.append(entry)
+                            self.planet_ids |= set(missing)
+                            response.content = json.dumps(
+                                document, separators=(",", ":")).encode("utf-8")
+                            for name in ("etag", "last-modified", "content-md5", "digest"):
+                                response.headers.pop(name, None)
+                            response.headers["cache-control"] = "no-store"
+                            self.health("已为休眠星补 WarInfo 身份：" + str(len(missing)))
                 fields=('planetIndex','regionIndex','settingsHash','maxHealth','regionSize','flags','damageMultiplier')
                 self.snapshot('planet-region-definitions.json',{'war_id':int(path.split('/')[3]),'regions':[
                     {k:r[k] for k in fields if type(r.get(k)) in (int,float)} for r in regions if isinstance(r,dict)],'updated':time.time()})

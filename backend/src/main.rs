@@ -453,6 +453,8 @@ impl Host {
                 .env("CPV_ARMORY_ITEM_IDS", serde_json::to_string(&item_ids)?)
                 .env("CPV_ARMORY_STRATAGEMS", serde_json::to_string(&stratagems)?)
                 .env("CPV_WARBOND_FALLBACK", serde_json::to_string(&warbond_fallback())?)
+                .env("CPV_ITEM_CATEGORIES", serde_json::to_string(&item_categories())?)
+                .env("CPV_PLANET_FALLBACK", serde_json::to_string(&planet_fallback())?)
                 .env("CPV_ARMORY_ATTACHMENT_IDS", serde_json::to_string(attachments)?);
         }
         let mut child = platform::hidden(&mut c).spawn()?;

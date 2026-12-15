@@ -5,6 +5,29 @@ use std::{collections::BTreeSet, fs, io::Write, path::Path};
 pub const CATALOG: &str = include_str!("../../assets/war_catalog.json");
 pub const EFFECT_OVERRIDES: &str = include_str!("../../assets/effect_overrides.json");
 
+/// Planet ids from the packaged catalog; seeds the proxy so dormant planets can
+/// open before the game sends its own WarInfo response.
+pub fn planet_fallback() -> Vec<Value> {
+    serde_json::from_str::<Value>(CATALOG)
+        .ok()
+        .and_then(|document| document["planets"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|row| row["id"].as_i64().filter(|id| *id > 0))
+        .map(|id| json!(id))
+        .collect()
+}
+
+/// Captured item id to progression category map, used to pick a catalog
+/// template of the same kind when a warbond entry has no client row yet.
+pub fn item_categories() -> Value {
+    serde_json::from_str::<Value>(include_str!("../../assets/item_directory.json"))
+        .ok()
+        .and_then(|document| document["categories"].as_object().cloned())
+        .map(Value::Object)
+        .unwrap_or_else(|| json!({}))
+}
+
 /// Warbond entries captured from a real session; the proxy unions them with
 /// whatever the running game reports so claiming works before the first capture.
 pub fn warbond_fallback() -> Vec<Value> {
