@@ -3992,10 +3992,6 @@ enum _ArmoryCatalogKind { weapon, attachment, stratagem }
 
 class _InventoryPageState extends State<_InventoryPage> {
   final add = TextEditingController();
-  final trialsPlanet = TextEditingController();
-  List<Json> trialEffects = [];
-  List<int> trialsSelected = [];
-  String? trialMessage;
   final customization = TextEditingController();
   List<Json> weapons = [], attachments = [], attachmentChanges = [];
   List<Json> stratagems = [];
@@ -4016,124 +4012,6 @@ class _InventoryPageState extends State<_InventoryPage> {
     load();
   }
 
-  String trialLabel(int id) {
-    for (final row in trialEffects) {
-      if (row['id'] == id) {
-        return (widget.english ? row['englishName'] : row['name']) as String? ??
-            '#$id';
-      }
-    }
-    return t('未知战备', 'Unknown');
-  }
-
-  Future<void> pickTrials() async {
-    var query = '';
-    final chosen = <int>{...trialsSelected};
-    final result = await showDialog<List<int>>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, refresh) {
-          final rows = trialEffects
-              .where(
-                (row) =>
-                    (widget.english ? row['englishName'] : row['name'])
-                            .toString()
-                            .toLowerCase()
-                            .contains(query.toLowerCase()) ||
-                    '${row['id']}'.contains(query),
-              )
-              .toList();
-          return AlertDialog(
-            title: Text(t('战备试用（最多 3 个）', 'Stratagem trial (up to 3)')),
-            content: SizedBox(
-              width: 460,
-              height: 420,
-              child: Column(
-                children: [
-                  TextField(
-                    autofocus: true,
-                    decoration: InputDecoration(
-                      prefixIcon: const Icon(Icons.search),
-                      hintText: t('搜索战备名或效果 ID', 'Search name or effect id'),
-                    ),
-                    onChanged: (value) => refresh(() => query = value),
-                  ),
-                  const SizedBox(height: 8),
-                  Expanded(
-                    child: ListView.builder(
-                      itemCount: rows.length,
-                      itemBuilder: (context, index) {
-                        final row = rows[index];
-                        final id = row['id'] as int;
-                        final selected = chosen.contains(id);
-                        return CheckboxListTile(
-                          dense: true,
-                          value: selected,
-                          title: Text(
-                            '${(widget.english ? row['englishName'] : row['name']) ?? '#$id'} · #$id',
-                          ),
-                          onChanged: (value) {
-                            refresh(() {
-                              if (value == true) {
-                                if (chosen.length < 3) chosen.add(id);
-                              } else {
-                                chosen.remove(id);
-                              }
-                            });
-                          },
-                        );
-                      },
-                    ),
-                  ),
-                  Text(
-                    t('已选 ${chosen.length}/3', '${chosen.length}/3 selected'),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text(t('取消', 'Cancel')),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, chosen.toList()),
-                child: Text(t('确定', 'Confirm')),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-    if (result != null && mounted) {
-      setState(() {
-        trialsSelected = result;
-        trialMessage = null;
-      });
-    }
-  }
-
-  Future<void> saveTrials() async {
-    final planet = int.tryParse(trialsPlanet.text.trim()) ?? 0;
-    try {
-      await widget.core.call('settings', {
-        'trialStratagems': trialsSelected,
-        'trialsPlanet': planet,
-      });
-      if (!mounted) return;
-      setState(() {
-        trialMessage = t(
-          '试用已保存；进游戏或等下一次战况刷新后生效。',
-          'Trial saved; it applies on the next status refresh.',
-        );
-      });
-    } catch (error) {
-      if (mounted) {
-        setState(() => trialMessage = Diagnostics.safe(error.toString()));
-      }
-    }
-  }
-
   Future<void> load() async {
     try {
       var source = await rootBundle.loadString('assets/armory_catalog.json');
@@ -4150,32 +4028,6 @@ class _InventoryPageState extends State<_InventoryPage> {
       final results = await Future.wait([widget.core.call('inventory_preview')]);
       final plan = Json.from(results[0]);
       final catalog = Json.from(jsonDecode(source));
-      // 战备试用：取效果目录里 effectType 32 的临时配发战备，以及当前保存的选择。
-      try {
-        final boot = Json.from(await widget.core.call('bootstrap'));
-        final settings = boot['settings'];
-        final saved = settings is Map ? settings : const <String, dynamic>{};
-        final effects = _CpvAppState.rows(
-          (boot['catalog'] is Map ? (boot['catalog'] as Map)['effects'] : null) ??
-              const [],
-        );
-        final trialRows = effects
-            .where((row) => row['effectType'] == 32)
-            .toList();
-        final chosen = ((saved['trialStratagems'] as List?) ?? const [])
-            .cast<int>()
-            .toList();
-        final planet = saved['trialsPlanet'] as int? ?? 0;
-        if (mounted) {
-          setState(() {
-            trialEffects = trialRows;
-            trialsSelected = chosen;
-            trialsPlanet.text = planet > 0 ? '$planet' : '';
-          });
-        }
-      } catch (_) {
-        // Trial options are optional; the rest of the page still loads.
-      }
       final reference = catalog['stratagemReference'] is Map
           ? Json.from(catalog['stratagemReference'] as Map)
           : null;
@@ -4836,70 +4688,6 @@ class _InventoryPageState extends State<_InventoryPage> {
                       ),
                 child: Text(t('浏览战备', 'Browse stratagems')),
               ),
-            ),
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              title: Text(t('战备试用', 'Stratagem trial')),
-              subtitle: Text(
-                t(
-                  '临时配发最多 3 个战备到指定星球，任务里可直接选用，不需要先拥有。',
-                  'Trial up to three stratagems on one planet; usable in missions without owning them.',
-                ),
-              ),
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: trialsPlanet,
-                        keyboardType: TextInputType.number,
-                        decoration: InputDecoration(
-                          labelText: t('目标星球编号', 'Target planet index'),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    OutlinedButton(
-                      onPressed: busy || trialEffects.isEmpty ? null : pickTrials,
-                      child: Text(
-                        t(
-                          '选择战备（${trialsSelected.length}/3）',
-                          'Choose (${trialsSelected.length}/3)',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    FilledButton.tonal(
-                      onPressed: busy || trialEffects.isEmpty
-                          ? null
-                          : () => saveTrials(),
-                      child: Text(t('保存试用', 'Save trial')),
-                    ),
-                  ],
-                ),
-                if (trialsSelected.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        for (final id in trialsSelected)
-                          Chip(
-                            label: Text(
-                              '${trialLabel(id)} · #$id',
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                if (trialMessage != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(trialMessage!),
-                  ),
-              ],
             ),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
@@ -6144,7 +5932,47 @@ class _PlanetEditorState extends State<PlanetEditor> {
   late Json draft;
   late Set<int> selected;
   int tab = 0;
+  bool trialOnly = false;
   bool saving = false;
+
+  Future<void> addManualTrial() async {
+    final controller = TextEditingController();
+    final id = await showDialog<int>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(t('手动添加战备效果 ID', 'Add a trial effect id')),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(
+            labelText: t('效果 ID', 'Effect id'),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: Text(t('取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(dialog, int.tryParse(controller.text.trim())),
+            child: Text(t('添加', 'Add')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || id == null) return;
+    final exists = widget.effects.any((e) => e['id'] == id);
+    if (!exists) {
+      setState(() => saveError = t(
+        '该效果不在本次效果目录中，无法使用。',
+        'That effect is not in this catalog and cannot be used.',
+      ));
+      return;
+    }
+    setState(() => selected.add(id));
+  }
   bool confirming = false;
 
   bool get changed =>
@@ -6566,29 +6394,67 @@ class _PlanetEditorState extends State<PlanetEditor> {
                     ignoring: saving,
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 18),
-                      child: Stack(
-                        fit: StackFit.expand,
+                      child: Column(
                         children: [
-                          Offstage(
-                            offstage: tab != 0,
-                            child: ExcludeFocus(
-                              excluding: tab != 0,
-                              child: TickerMode(
-                                enabled: tab == 0,
-                                child: EffectLibrary(
-                                  effects: widget.effects,
-                                  en: widget.en,
-                                  selected: selected,
-                                  onToggle: toggle,
+                          Row(
+                            children: [
+                              FilterChip(
+                                selected: trialOnly,
+                                onSelected: (value) =>
+                                    setState(() => trialOnly = value),
+                                avatar: const Icon(Icons.science_outlined, size: 16),
+                                label: Text(t('战备试用', 'Trial stratagems')),
+                              ),
+                              const SizedBox(width: 10),
+                              OutlinedButton.icon(
+                                onPressed: saving ? null : addManualTrial,
+                                icon: const Icon(Icons.add, size: 16),
+                                label: Text(t('手动添加 ID', 'Add id')),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  t(
+                                    '试用的战备属于“临时配发”效果，最多 3 个；这里可以直接勾选，和普通星球效果一起保存。',
+                                    'Trial stratagems are temporary effects; up to three, saved with the planet.',
+                                  ),
+                                  style: Theme.of(context).textTheme.bodySmall,
                                 ),
                               ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Expanded(
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Offstage(
+                                  offstage: tab != 0,
+                                  child: ExcludeFocus(
+                                    excluding: tab != 0,
+                                    child: TickerMode(
+                                      enabled: tab == 0,
+                                      child: EffectLibrary(
+                                        effects: trialOnly
+                                            ? widget.effects
+                                                .where((e) => e['effectType'] == 32)
+                                                .toList()
+                                            : widget.effects,
+                                        en: widget.en,
+                                        selected: selected,
+                                        onToggle: toggle,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                if (tab != 0)
+                                  MotionEntrance(
+                                    key: ValueKey('editor-tab-motion-$tab'),
+                                    child: tab == 1 ? operations() : weather(),
+                                  ),
+                              ],
                             ),
                           ),
-                          if (tab != 0)
-                            MotionEntrance(
-                              key: ValueKey('editor-tab-motion-$tab'),
-                              child: tab == 1 ? operations() : weather(),
-                            ),
                         ],
                       ),
                     ),

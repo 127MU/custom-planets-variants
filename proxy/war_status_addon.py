@@ -788,6 +788,24 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
                   if isinstance(p, dict) and type(p.get("index")) is int}
         defense_ready = all(isinstance(document.get(name), list)
                             for name in ("planetAttacks", "planetEvents", "jointOperations"))
+        positions = {p["index"]: p.get("position") for p in planets
+                     if isinstance(p, dict) and type(p.get("index")) is int
+                     and isinstance(p.get("position"), dict)}
+
+        def sector_faction(index, synthetic_angle=None):
+            """Split the galaxy into three 120-degree wedges, one per faction."""
+            import math
+            pos = positions.get(index)
+            try:
+                if pos is not None and "x" in pos and "y" in pos:
+                    angle = math.atan2(float(pos["y"]), float(pos["x"]))
+                else:
+                    angle = synthetic_angle if synthetic_angle is not None else 0.0
+            except (TypeError, ValueError):
+                angle = 0.0
+            fraction = ((angle + math.pi) / (2 * math.pi)) % 1.0
+            wedge = min(2, int(fraction * 3))
+            return (2, 3, 4)[wedge]
         for index in sorted(planet_ids):
             if index in known:
                 continue
@@ -804,20 +822,29 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
                     target_owner, target_race = 0, native
                     campaign_type, defense_source = 1, -1
                 elif defense_ready:
-                    # Super Earth (or unknown) planet: run a defence campaign
-                    # against a hostile faction that already holds a planet.
-                    faction = (2, 3, 4)[(index * 2654435761 >> 8) % 3]
+                    # Super Earth (or unknown) planet: defend it in the wedge
+                    # that its position falls into, so the map keeps regions.
+                    faction = sector_faction(index)
                     source = next(
                         (other for other, holder in owners.items()
                          if holder == faction and other != index), None)
                     if source is None:
-                        continue
+                        # No planet of that faction in this war: fall back to
+                        # any faction that is present so the defence still runs.
+                        faction = next(
+                            (value for value in (2, 3, 4)
+                             if any(holder == value and other != index
+                                    for other, holder in owners.items())), None)
+                        if faction is None:
+                            continue
+                        source = next(other for other, holder in owners.items()
+                                      if holder == faction and other != index)
                     target_owner, target_race = 1, faction
                     campaign_type, defense_source = 4, source
                 else:
                     continue
             else:
-                target_owner, target_race = owner, race
+                target_owner, target_race = sector_faction(index, angle), sector_faction(index, angle)
                 campaign_type, defense_source = 1, -1
             targets.append({
                 "planet": index, "effects": [], "owner": target_owner, "campaign": True,
