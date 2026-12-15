@@ -824,7 +824,7 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
                 native = owners.get(index)
                 if native in (2, 3, 4):
                     target_owner, target_race = 0, native
-                    campaign_type, defense_source = 1, -1
+                    campaign_type, defense_source = 0, -1
                 elif defense_ready:
                     faction = sector_faction(index)
                     source = next(
@@ -839,10 +839,10 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
             else:
                 faction = sector_faction(index, angle)
                 target_owner, target_race = 1, faction
-                campaign_type, defense_source = 1, -1
+                campaign_type, defense_source = 0, -1
             targets.append({
                 "planet": index, "effects": [], "owner": target_owner, "campaign": True,
-                "force_open": True, "campaign_type": campaign_type,
+                "force_open": False, "campaign_type": campaign_type,
                 "campaign_race": target_race,
                 "open_regions": False, "initialize_regions": False,
                 "campaign_count": 20, "defense_source": defense_source,
