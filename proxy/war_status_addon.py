@@ -140,6 +140,57 @@ def progression_ids(rows):
     return items, attachments
 
 
+# Ship modules and weapon packages are progression packages, not inventory
+# rows: the client shows them from packageProgress (captured from a real
+# session by the reference toolkit).
+SHIP_MODULE_PACKAGES = (131213678, 4202868518, 2822932719, 792686718, 1831255310, 2636037703)
+SHIP_MODULE_MAX_LEVEL = 5
+SHIP_MODULE_REQUIRED_ITEMS = (3440915970, 3421210661, 2070435954, 1402181160,
+                              3822450566, 3764534604)
+WEAPON_PACKAGES = (
+    1949876251, 3439606727, 2221505542, 2659105163, 1334452973, 4111972552, 883379673,
+    4090978686, 2373460877, 1973516948, 1437213432, 2875976550, 1681710644, 3499835822,
+    1059686006, 287968734, 1445043045, 3988417885, 3479006272, 1414744964, 2679158493,
+    2750223772, 2941409959, 2093204274, 652555970, 2031945469, 297733241, 1240353314,
+    1125762146, 3350514626, 3247913466, 3391943729, 1691930195, 1084659860, 9042909,
+    1535490275, 3400574762, 3115977081, 359248235, 2797172057, 4286173191, 872226585,
+    1350237306, 934119933, 674723509, 1715358342, 277818845, 2541413995, 67627790,
+    4246017227)
+WEAPON_LEVEL_DEFAULT = 1
+
+
+def patch_package_progress(document):
+    """Give each ship module and weapon package a starting level."""
+    progress = document.get("packageProgress")
+    if not isinstance(progress, list):
+        return 0
+    changed = 0
+    by_id = {}
+    for entry in progress:
+        if isinstance(entry, dict):
+            by_id[entry.get("id32")] = entry
+    for pid in WEAPON_PACKAGES:
+        entry = by_id.get(pid)
+        if entry is None:
+            progress.append({"id32": pid, "level": WEAPON_LEVEL_DEFAULT,
+                             "progress": 0, "sortOrder": 0, "claimedLevels": []})
+            changed += 1
+        elif (entry.get("level") or 0) < WEAPON_LEVEL_DEFAULT:
+            entry["level"] = WEAPON_LEVEL_DEFAULT
+            changed += 1
+    for pid in SHIP_MODULE_PACKAGES:
+        entry = by_id.get(pid)
+        if entry is None:
+            progress.append({"id32": pid, "level": SHIP_MODULE_MAX_LEVEL,
+                             "progress": 0, "sortOrder": 0, "claimedLevels": []})
+            changed += 1
+        elif (entry.get("level") or 0) != SHIP_MODULE_MAX_LEVEL:
+            entry["level"] = SHIP_MODULE_MAX_LEVEL
+            entry["progress"] = 0
+            changed += 1
+    return changed
+
+
 def rewrite_inventory(document, plan, weapon_ids=(), item_ids=None, attachment_ids=None,
                       stratagem_ids=(), warbond_items=()):
     """Apply local unlock rows to the inventory response without changing requests."""
@@ -219,9 +270,10 @@ def rewrite_inventory(document, plan, weapon_ids=(), item_ids=None, attachment_i
                     + tuple(warbond_items))
     if unlock_everything:
         bulk.extend((weapon_ids, tuple(item_ids.get("11", ())) + tuple(stratagem_ids)))
-        bulk.extend(ids for category, ids in item_ids.items() if category not in ("2", "11"))
+        bulk.extend(ids for category, ids in item_ids.items() if category not in ("2", "11", "18"))
         bulk.extend(attachment_ids.values())
         bulk.append(tuple(warbond_items))
+        bulk.append(SHIP_MODULE_REQUIRED_ITEMS)
     if 2 in categories:
         bulk.extend(attachment_ids.values())
     else:
@@ -791,6 +843,12 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
         positions = {p["index"]: p.get("position") for p in planets
                      if isinstance(p, dict) and type(p.get("index")) is int
                      and isinstance(p.get("position"), dict)}
+        native_planets = {
+            row.get("planetIndex")
+            for row in (region_reference.get("planetRegions")
+                        if isinstance(region_reference, dict) else []) or []
+            if isinstance(row, dict) and type(row.get("planetIndex")) is int
+        }
 
         def sector_faction(index, synthetic_angle=None):
             """Three contiguous territories: Terminids top-right, Automatons
@@ -824,7 +882,7 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
                 native = owners.get(index)
                 if native in (2, 3, 4):
                     target_owner, target_race = 0, native
-                    campaign_type, defense_source = 0, -1
+                    campaign_type, defense_source = (3 if index in native_planets else 0), -1
                 elif defense_ready:
                     faction = sector_faction(index)
                     source = next(
@@ -839,7 +897,7 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
             else:
                 faction = sector_faction(index, angle)
                 target_owner, target_race = 1, faction
-                campaign_type, defense_source = 0, -1
+                campaign_type, defense_source = (3 if index in native_planets else 0), -1
             targets.append({
                 "planet": index, "effects": [], "owner": target_owner, "campaign": True,
                 "force_open": False, "campaign_type": campaign_type,
@@ -1619,14 +1677,18 @@ class WarStatusAddon:
             return "unsupported_response"
         have = {value for value in claimed if item_id(value)}
         missing = sorted(self.warbond_items - have)
-        if not missing:
+        changed = len(missing)
+        if plan.get("unlockEverything"):
+            changed += patch_package_progress(document)
+        if not changed:
             return "unchanged"
-        document["purchasedSeasonPassItems"] = list(claimed) + missing
+        if missing:
+            document["purchasedSeasonPassItems"] = list(claimed) + missing
         response.content = json.dumps(document, separators=(",", ":")).encode("utf-8")
         for name in ("etag", "last-modified", "content-md5", "digest"):
             response.headers.pop(name, None)
         response.headers["cache-control"] = "no-store"
-        self.progression["added"] = len(missing)
+        self.progression["added"] = changed
         return "applied"
 
     def preview_armory(self, response, endpoint, report):
