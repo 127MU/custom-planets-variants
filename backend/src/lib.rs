@@ -13,7 +13,7 @@ pub fn planet_fallback() -> Vec<Value> {
         .and_then(|document| document["planets"].as_array().cloned())
         .unwrap_or_default()
         .iter()
-        .filter_map(|row| row["id"].as_i64().filter(|id| *id > 0))
+        .filter_map(|row| row["id"].as_i64().filter(|id| *id >= 0))
         .map(|id| json!(id))
         .collect()
 }

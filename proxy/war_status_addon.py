@@ -876,6 +876,19 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
                 continue
             angle = (index * 2.399963) % 6.283185
             radius = 0.45 + (index % 11) / 24.0
+            if index == 0:
+                # Super Earth itself: open it with a city campaign.
+                targets.append({
+                    "planet": 0, "effects": [], "owner": 0, "campaign": True,
+                    "force_open": False, "campaign_type": 3,
+                    "campaign_race": int(options.get("dormantRace", 3)),
+                    "open_regions": False, "initialize_regions": False,
+                    "campaign_count": 20, "defense_source": -1, "defense_level": 20,
+                    "defense_hours": 48, "defense_count": 38,
+                    "dormant": False,
+                    "position": {"x": 0.0, "y": 0.0},
+                })
+                continue
             # Never recolour existing planets: keep their own faction. Only a
             # planet without a node gets the default owner when it is added.
             if index in listed:
