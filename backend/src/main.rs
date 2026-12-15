@@ -336,6 +336,8 @@ impl Host {
                     "openDormantPlanets":self.settings["openDormantPlanets"].as_bool().unwrap_or(false),
                     "dormantOwner":self.settings["dormantOwner"].as_i64().unwrap_or(1),
                     "dormantRace":self.settings["dormantRace"].as_i64().unwrap_or(3),
+                    "trialStratagems":self.settings["trialStratagems"].clone(),
+                    "trialsPlanet":self.settings["trialsPlanet"].as_i64().unwrap_or(0),
                 },
                 "health_path":self.root().join("health.json")
             }),
@@ -738,6 +740,19 @@ impl Host {
                         }
                         "dormantRace" => {
                             integer(value, 2, 4)?;
+                        }
+                        "trialStratagems" => {
+                            let rows = value.as_array().context("Invalid trial list")?;
+                            ensure!(rows.len() <= 3, "最多 3 个试用战备 / At most 3 trial stratagems");
+                            for row in rows {
+                                ensure!(
+                                    row.as_u64().is_some_and(|id| id > 0 && id <= i32::MAX as u64),
+                                    "Invalid trial effect id"
+                                );
+                            }
+                        }
+                        "trialsPlanet" => {
+                            integer(value, 0, 10000)?;
                         }
                         "backgroundImage" | "backgroundVideo" | "backgroundVideoPreview" => ensure!(
                             value.is_null()

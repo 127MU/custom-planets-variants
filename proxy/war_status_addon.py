@@ -784,6 +784,8 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
         # them as well, otherwise only missing nodes would be added.
         active = {c["planetIndex"] for c in document.get("campaigns") or []
                   if isinstance(c, dict) and type(c.get("planetIndex")) is int}
+        owners = {p["index"]: p.get("owner") for p in planets
+                  if isinstance(p, dict) and type(p.get("index")) is int}
         for index in sorted(planet_ids):
             if index in known:
                 continue
@@ -791,9 +793,19 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
                 continue
             angle = (index * 2.399963) % 6.283185
             radius = 0.45 + (index % 11) / 24.0
+            # Keep the planet's own faction: a planet already owned by a hostile
+            # faction gets an attack campaign led by that same faction, and a
+            # super-earth planet or an unknown owner is left alone.
+            if index in listed:
+                native = owners.get(index)
+                if native not in (2, 3, 4):
+                    continue
+                target_owner, target_race = 0, native
+            else:
+                target_owner, target_race = owner, race
             targets.append({
-                "planet": index, "effects": [], "owner": owner, "campaign": True,
-                "force_open": True, "campaign_type": 1, "campaign_race": race,
+                "planet": index, "effects": [], "owner": target_owner, "campaign": True,
+                "force_open": True, "campaign_type": 1, "campaign_race": target_race,
                 "open_regions": False, "initialize_regions": False,
                 "campaign_count": 20, "defense_source": -1, "defense_level": 20,
                 "defense_hours": 48, "defense_count": 38,
@@ -801,6 +813,26 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
                 "position": {"x": round(radius * __import__("math").cos(angle), 4),
                              "y": round(radius * __import__("math").sin(angle), 4)},
             })
+    # 战备试用：把选定的临时配发战备效果挂到同一颗星，任务里即可选用。
+    trials = [value for value in (options.get("trialStratagems") or [])
+              if type(value) is int and value > 0]
+    trials_planet = options.get("trialsPlanet")
+    if trials and type(trials_planet) is int and trials_planet > 0:
+        existing = next((t for t in targets if t["planet"] == trials_planet), None)
+        if existing is None:
+            if trials_planet in known_planets:
+                targets.append({
+                    "planet": trials_planet, "effects": list(trials), "owner": 0,
+                    "campaign": False, "force_open": False, "campaign_type": 0,
+                    "campaign_race": 0, "open_regions": False, "initialize_regions": False,
+                    "campaign_count": 20, "defense_source": -1, "defense_level": 20,
+                    "defense_hours": 48, "defense_count": 38, "dormant": False,
+                    "position": None,
+                })
+        else:
+            for value in trials:
+                if value not in existing["effects"]:
+                    existing["effects"].append(value)
     # Dormant planets: the star map only draws a node when planetStatus carries
     # it, so the node has to exist before effects and campaigns are validated.
     dormant_nodes = []
