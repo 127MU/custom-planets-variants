@@ -793,7 +793,8 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
                      and isinstance(p.get("position"), dict)}
 
         def sector_faction(index, synthetic_angle=None):
-            """Split the galaxy into three 120-degree wedges, one per faction."""
+            """Three contiguous territories: Terminids top-right, Automatons
+            top-left, Illuminate across the bottom half."""
             import math
             pos = positions.get(index)
             try:
@@ -803,9 +804,13 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
                     angle = synthetic_angle if synthetic_angle is not None else 0.0
             except (TypeError, ValueError):
                 angle = 0.0
-            fraction = ((angle + math.pi) / (2 * math.pi)) % 1.0
-            wedge = min(2, int(fraction * 3))
-            return (2, 3, 4)[wedge]
+            degrees = (math.degrees(angle) + 360.0) % 360.0
+            if degrees <= 90.0:
+                return 2
+            if degrees <= 180.0:
+                return 3
+            return 4
+
         for index in sorted(planet_ids):
             if index in known:
                 continue
@@ -813,42 +818,27 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
                 continue
             angle = (index * 2.399963) % 6.283185
             radius = 0.45 + (index % 11) / 24.0
-            # Keep the planet's own faction: a planet already owned by a hostile
-            # faction gets an attack campaign led by that same faction, and a
-            # super-earth planet or an unknown owner is left alone.
+            # Never recolour existing planets: keep their own faction. Only a
+            # planet without a node gets the default owner when it is added.
             if index in listed:
                 native = owners.get(index)
                 if native in (2, 3, 4):
                     target_owner, target_race = 0, native
                     campaign_type, defense_source = 1, -1
                 elif defense_ready:
-                    # Super Earth (or unknown) planet: defend it in the wedge
-                    # that its position falls into, so the map keeps regions.
                     faction = sector_faction(index)
                     source = next(
                         (other for other, holder in owners.items()
                          if holder == faction and other != index), None)
                     if source is None:
-                        # No planet of that faction in this war: fall back to
-                        # any faction that is present so the defence still runs.
-                        faction = next(
-                            (value for value in (2, 3, 4)
-                             if any(holder == value and other != index
-                                    for other, holder in owners.items())), None)
-                        if faction is None:
-                            continue
-                        source = next(other for other, holder in owners.items()
-                                      if holder == faction and other != index)
+                        continue
                     target_owner, target_race = 1, faction
                     campaign_type, defense_source = 4, source
                 else:
-                    # Defence events cannot be built from this response shape:
-                    # open the planet as a hostile attack instead of skipping.
-                    faction = sector_faction(index)
-                    target_owner, target_race = faction, faction
-                    campaign_type, defense_source = 1, -1
+                    continue
             else:
-                target_owner, target_race = sector_faction(index, angle), sector_faction(index, angle)
+                faction = sector_faction(index, angle)
+                target_owner, target_race = 1, faction
                 campaign_type, defense_source = 1, -1
             targets.append({
                 "planet": index, "effects": [], "owner": target_owner, "campaign": True,
@@ -862,26 +852,6 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
                 "position": {"x": round(radius * __import__("math").cos(angle), 4),
                              "y": round(radius * __import__("math").sin(angle), 4)},
             })
-    # 战备试用：把选定的临时配发战备效果挂到同一颗星，任务里即可选用。
-    trials = [value for value in (options.get("trialStratagems") or [])
-              if type(value) is int and value > 0]
-    trials_planet = options.get("trialsPlanet")
-    if trials and type(trials_planet) is int and trials_planet > 0:
-        existing = next((t for t in targets if t["planet"] == trials_planet), None)
-        if existing is None:
-            if trials_planet in known_planets:
-                targets.append({
-                    "planet": trials_planet, "effects": list(trials), "owner": 0,
-                    "campaign": False, "force_open": False, "campaign_type": 0,
-                    "campaign_race": 0, "open_regions": False, "initialize_regions": False,
-                    "campaign_count": 20, "defense_source": -1, "defense_level": 20,
-                    "defense_hours": 48, "defense_count": 38, "dormant": False,
-                    "position": None,
-                })
-        else:
-            for value in trials:
-                if value not in existing["effects"]:
-                    existing["effects"].append(value)
     # Dormant planets: the star map only draws a node when planetStatus carries
     # it, so the node has to exist before effects and campaigns are validated.
     dormant_nodes = []

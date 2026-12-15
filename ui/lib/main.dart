@@ -5932,47 +5932,7 @@ class _PlanetEditorState extends State<PlanetEditor> {
   late Json draft;
   late Set<int> selected;
   int tab = 0;
-  bool trialOnly = false;
   bool saving = false;
-
-  Future<void> addManualTrial() async {
-    final controller = TextEditingController();
-    final id = await showDialog<int>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(t('手动添加战备效果 ID', 'Add a trial effect id')),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          decoration: InputDecoration(
-            labelText: t('效果 ID', 'Effect id'),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialog),
-            child: Text(t('取消', 'Cancel')),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.pop(dialog, int.tryParse(controller.text.trim())),
-            child: Text(t('添加', 'Add')),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || id == null) return;
-    final exists = widget.effects.any((e) => e['id'] == id);
-    if (!exists) {
-      setState(() => saveError = t(
-        '该效果不在本次效果目录中，无法使用。',
-        'That effect is not in this catalog and cannot be used.',
-      ));
-      return;
-    }
-    setState(() => selected.add(id));
-  }
   bool confirming = false;
 
   bool get changed =>
@@ -6396,33 +6356,7 @@ class _PlanetEditorState extends State<PlanetEditor> {
                       padding: const EdgeInsets.symmetric(horizontal: 18),
                       child: Column(
                         children: [
-                          Row(
-                            children: [
-                              FilterChip(
-                                selected: trialOnly,
-                                onSelected: (value) =>
-                                    setState(() => trialOnly = value),
-                                avatar: const Icon(Icons.science_outlined, size: 16),
-                                label: Text(t('战备试用', 'Trial stratagems')),
-                              ),
-                              const SizedBox(width: 10),
-                              OutlinedButton.icon(
-                                onPressed: saving ? null : addManualTrial,
-                                icon: const Icon(Icons.add, size: 16),
-                                label: Text(t('手动添加 ID', 'Add id')),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  t(
-                                    '试用的战备属于“临时配发”效果，最多 3 个；这里可以直接勾选，和普通星球效果一起保存。',
-                                    'Trial stratagems are temporary effects; up to three, saved with the planet.',
-                                  ),
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              ),
-                            ],
-                          ),
+                          const SizedBox.shrink(),
                           const SizedBox(height: 8),
                           Expanded(
                             child: Stack(
@@ -6435,23 +6369,7 @@ class _PlanetEditorState extends State<PlanetEditor> {
                                     child: TickerMode(
                                       enabled: tab == 0,
                                       child: EffectLibrary(
-                                        effects: trialOnly
-                                            ? widget.effects
-                                                .where(
-                                                  (e) =>
-                                                      e['effectType'] == 32 ||
-                                                      ((e['name'] as String?) ??
-                                                              '')
-                                                          .startsWith('未确认') ||
-                                                      ((e['englishName']
-                                                                      as String?) ??
-                                                                  '')
-                                                          .startsWith(
-                                                            'Unresolved',
-                                                          ),
-                                                )
-                                                .toList()
-                                            : widget.effects,
+                                        effects: widget.effects,
                                         en: widget.en,
                                         selected: selected,
                                         onToggle: toggle,
