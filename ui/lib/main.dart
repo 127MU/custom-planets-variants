@@ -2695,6 +2695,21 @@ class _CpvAppState extends State<CpvApp>
             ),
             const SizedBox(height: 16),
             SelectableText(connectionStatus),
+            if (state['health']?['statuses'] != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  (state['health']?['statuses'] ?? 0) > 0
+                      ? t(
+                          '已捕获战况 ${state['health']?['statuses']} 次，改写 ${state['health']?['rewrites'] ?? 0} 次',
+                          'Captured ${state['health']?['statuses']} status responses, rewrote ${state['health']?['rewrites'] ?? 0}',
+                        )
+                      : t(
+                          '等待游戏连接；进入游戏后会刷新战况与库存',
+                          'Waiting for the game; status and inventory refresh once it connects',
+                        ),
+                ),
+              ),
             const SizedBox(height: 18),
             Wrap(
               spacing: 12,
@@ -2705,6 +2720,22 @@ class _CpvAppState extends State<CpvApp>
                 metric(
                   t('上游错误', 'Upstream errors'),
                   state['health']?['failures']?['connect'] ?? 0,
+                ),
+                metric(
+                  t('战备许可', 'Permits'),
+                  state['health']?['item_catalog']?['permits'] ?? 0,
+                ),
+                metric(
+                  t('库存写入', 'Inventory rows'),
+                  state['health']?['inventory']?['added'] ?? 0,
+                ),
+                metric(
+                  t('战团条目', 'Warbond items'),
+                  state['health']?['progression']?['warbonds'] ?? 0,
+                ),
+                metric(
+                  t('进度改写', 'Progression rewrites'),
+                  state['health']?['progression']?['added'] ?? 0,
                 ),
               ],
             ),

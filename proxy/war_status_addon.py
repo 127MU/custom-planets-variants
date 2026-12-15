@@ -1543,6 +1543,8 @@ class WarStatusAddon:
         if not isinstance(document, dict):
             return "unsupported_response"
         claimed = document.get("purchasedSeasonPassItems")
+        if claimed is None:
+            claimed = []
         if not isinstance(claimed, list):
             return "unsupported_response"
         have = {value for value in claimed if item_id(value)}
@@ -1585,11 +1587,12 @@ class WarStatusAddon:
                         "categories": {key: len(value) for key, value in items.items()},
                     })
                 changed_rows, report["missing_templates"] = rewrite_weapon_catalog(rows, plan, self.armory_weapons)
-                injected = 0
-                if plan.get("unlockAllStratagems") or plan.get("unlockEverything"):
-                    changed_rows, injected = inject_catalog_rows(changed_rows, self.warbond_items)
-                report["injected"] = injected
-                if changed_rows is rows and not injected:
+                # Do not clone catalog rows for warbond ids: their category is
+                # unknown (weapons, armour, cosmetics) and a wrong template
+                # breaks the whole armory listing. Released entries already
+                # have their own rows.
+                report["injected"] = 0
+                if changed_rows is rows:
                     return "missing_template" if report["missing_templates"] else "unchanged"
                 changed = {**original, "items": changed_rows} if isinstance(original, dict) else changed_rows
                 added = len(changed_rows) - len(rows)
