@@ -6437,7 +6437,19 @@ class _PlanetEditorState extends State<PlanetEditor> {
                                       child: EffectLibrary(
                                         effects: trialOnly
                                             ? widget.effects
-                                                .where((e) => e['effectType'] == 32)
+                                                .where(
+                                                  (e) =>
+                                                      e['effectType'] == 32 ||
+                                                      ((e['name'] as String?) ??
+                                                              '')
+                                                          .startsWith('未确认') ||
+                                                      ((e['englishName']
+                                                                      as String?) ??
+                                                                  '')
+                                                          .startsWith(
+                                                            'Unresolved',
+                                                          ),
+                                                )
                                                 .toList()
                                             : widget.effects,
                                         en: widget.en,

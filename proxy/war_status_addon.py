@@ -842,7 +842,11 @@ def rewrite_status(document, plan, allowed, campaign_ids=None, effect_types=None
                     target_owner, target_race = 1, faction
                     campaign_type, defense_source = 4, source
                 else:
-                    continue
+                    # Defence events cannot be built from this response shape:
+                    # open the planet as a hostile attack instead of skipping.
+                    faction = sector_faction(index)
+                    target_owner, target_race = faction, faction
+                    campaign_type, defense_source = 1, -1
             else:
                 target_owner, target_race = sector_faction(index, angle), sector_faction(index, angle)
                 campaign_type, defense_source = 1, -1
