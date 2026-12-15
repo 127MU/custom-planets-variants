@@ -4,6 +4,15 @@ use std::{collections::BTreeSet, fs, io::Write, path::Path};
 
 pub const CATALOG: &str = include_str!("../../assets/war_catalog.json");
 pub const EFFECT_OVERRIDES: &str = include_str!("../../assets/effect_overrides.json");
+
+/// Warbond entries captured from a real session; the proxy unions them with
+/// whatever the running game reports so claiming works before the first capture.
+pub fn warbond_fallback() -> Vec<Value> {
+    serde_json::from_str::<Value>(include_str!("../../assets/warbond_fallback.json"))
+        .ok()
+        .and_then(|document| document["itemIds"].as_array().cloned())
+        .unwrap_or_default()
+}
 pub const ADDON_SHA256: &str = env!("CPV_ADDON_SHA256");
 
 pub fn verified_addon(path: &Path) -> Result<Vec<u8>> {

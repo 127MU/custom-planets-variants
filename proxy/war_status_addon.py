@@ -1016,10 +1016,12 @@ class WarStatusAddon:
         self.armory_item_ids = {}
         self.armory_stratagems = set()
         self.armory_attachment_ids = {}
-        self.warbond_items = set()
+        self.warbond_items = {value for value in
+                              json.loads(os.environ.get("CPV_WARBOND_FALLBACK", "[]"))
+                              if item_id(value)}
         self.planet_ids = set()
         self.progression = {"responses": 0, "status": "waiting", "http_status": 0,
-                            "added": 0, "warbonds": 0}
+                            "added": 0, "warbonds": len(self.warbond_items)}
         self.inventory = {"responses": 0, "status": "waiting", "http_status": 0, "added": 0}
         self.item_catalog = {**self.inventory, "missing_templates": 0}
         self.token = ""
@@ -1314,7 +1316,7 @@ class WarStatusAddon:
         if request.method == 'GET' and request.pretty_host.lower() == HOST and (
                 STATUS.fullmatch(path) or path == "/api/WarSeason/GalacticWarEffects"
                 or path.lower().removesuffix('/') in ARMORY_ENDPOINTS
-                or path == SEASON_PASS or path.removesuffix('/') == PROGRESSION):
+                or path.lower().startswith(SEASON_PASS.lower()) or path.removesuffix('/') == PROGRESSION):
             # Request a full response for the public catalogs and locally previewed inventory.
             for name in ('if-none-match', 'if-modified-since'):
                 request.headers.pop(name, None)
@@ -1501,16 +1503,20 @@ class WarStatusAddon:
             document = json.loads(raw)
         except (ValueError, TypeError):
             return
-        rows = document if isinstance(document, list) else document.get("seasonPasses") or document.get("items") or []
-        if not isinstance(rows, list):
-            return
         found = set()
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            for value in row.get("itemIds") or ():
-                if item_id(value):
-                    found.add(value)
+        stack = [document]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    if key in ("itemIds", "purchasedSeasonPassItems", "itemMixId") and \
+                            isinstance(value, (int, list)):
+                        values = value if isinstance(value, list) else [value]
+                        found.update(v for v in values if item_id(v))
+                    elif isinstance(value, (dict, list)):
+                        stack.append(value)
+            elif isinstance(node, list):
+                stack.extend(node)
         if not found:
             return
         self.warbond_items |= found
@@ -1614,8 +1620,10 @@ class WarStatusAddon:
             return
         path = request.path.split("?", 1)[0]
         endpoint = ARMORY_ENDPOINTS.get(path.lower().removesuffix('/'))
-        if path == SEASON_PASS and response.status_code == 200:
-            self.capture_season_pass(response)
+        if path.lower().startswith(SEASON_PASS.lower()) and response.status_code == 200:
+            # /api/SeasonPass and its per-warbond detail both publish item ids.
+            if "/item/buy" not in path.lower():
+                self.capture_season_pass(response)
             return
         if path.removesuffix('/') == PROGRESSION and response.status_code == 200:
             self.progression["responses"] += 1
